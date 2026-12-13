@@ -11,12 +11,12 @@
 # build123d
 python3 -m venv /path/to/venv-b123d
 /path/to/venv-b123d/bin/pip install build123d==0.14.0
-/path/to/venv-b123d/bin/python build123d/measure_bracket.py
+/path/to/venv-b123d/bin/python build123d/measure_bracket.py --suite
 
 # CadQuery
 python3 -m venv /path/to/venv-cq
 /path/to/venv-cq/bin/pip install cadquery==2.8.0
-/path/to/venv-cq/bin/python cadquery/measure_cadquery.py
+/path/to/venv-cq/bin/python cadquery/measure_cadquery.py < /dev/null
 ```
 
 版の完全な固定は各フォルダの `requirements-freeze.txt` を参照してください。
