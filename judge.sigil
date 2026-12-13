@@ -1,0 +1,1146 @@
+module judge
+  targets server
+  trust none
+
+// Sumitsubo 段2: 読み戻し測定値と宣言仕様の照合判定（Sigil 実装）。
+// 判定ロジックはバックエンド非依存に置く（ADR 0001 決定4）。幾何の生成と
+// 測定は別プロセスの worker.py が行い、本プログラムは仕様 JSON と測定 JSON
+// を受けて項目別 checks（pass/fail/unverified、測定値・宣言値・理由）と
+// stage2 / overall / conformance を JSON で出す（ADR 0001 決定3）。
+// 検査できない項目は unverified と明示し、合格と偽らない。
+// 測定誤差の許容幅は 1e-6 mm の固定値とし、宣言公差には紛れ込ませない
+// （公差範囲の外側に 1e-6 mm だけ足して比較する）。
+
+pub struct JCheck {
+  id: String,
+  status: String,
+  scope: String,
+  reason: String,
+  measured: Int,
+  declared: Int,
+}
+
+pub struct Output {
+  json: String,
+  code: Int,
+}
+
+pub struct DimInfo {
+  found: Bool,
+  nominal: Float,
+  plus: Float,
+  minus: Float,
+  node: Int,
+}
+
+fn cat(a: String, b: String) -> String
+  intent "文字列を連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return a.as_bytes().concat(&b.as_bytes()).to_string_utf8().unwrap_or("");
+}
+
+fn cat3(a: String, b: String, c: String) -> String
+  intent "文字列を3つ連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return cat(cat(a, b), c);
+}
+
+fn empty_strings() -> List<String>
+  intent "空の文字列一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn empty_ints() -> List<Int>
+  intent "空の整数一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn int_at(xs: &List<Int>, i: Int) -> Int
+  intent "整数一覧の要素（範囲外は -1）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v,
+    None => -1,
+  };
+  return -1;
+}
+
+fn float_at(xs: &List<Float>, i: Int) -> Float
+  intent "小数一覧の要素（範囲外は 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v,
+    None => 0.0,
+  };
+  return 0.0;
+}
+
+// --- JSON 平坦ノード表の読み取り ---
+
+fn node_kind(nodes: &List<JsonNode>, idx: Int) -> Int
+  intent "ノードの種類（0 null,1 bool,2 int,3 float,4 string,5 array,6 object,-1 無効）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return -1;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Null => 0,
+      JsonNode.Bool(_) => 1,
+      JsonNode.Int(_) => 2,
+      JsonNode.Float(_) => 3,
+      JsonNode.Str(_) => 4,
+      JsonNode.Array(_) => 5,
+      JsonNode.Object(_) => 6,
+    },
+    None => -1,
+  };
+  return -1;
+}
+
+fn field_idx(nodes: &List<JsonNode>, obj: Int, key: String) -> Int
+  intent "オブジェクトの項目のノード番号（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  if obj < 0 {
+    return -1;
+  }
+  match nodes.get(obj) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                if f.name() == key {
+                  return f.index();
+                }
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return -1;
+        }
+        _ => {
+          return -1;
+        }
+      }
+    }
+    None => {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+fn obj_keys(nodes: &List<JsonNode>, obj: Int) -> List<String>
+  intent "オブジェクトのキー一覧"
+  requires none
+  ensures none
+  effects none
+{
+  let mut keys = empty_strings();
+  if obj < 0 {
+    return keys;
+  }
+  match nodes.get(obj) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                keys.push(f.name());
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return keys;
+}
+
+fn arr_items(nodes: &List<JsonNode>, idx: Int) -> List<Int>
+  intent "配列の要素ノード番号一覧（配列でなければ空）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return empty_ints();
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Array(items) => items.clone(),
+      _ => empty_ints(),
+    },
+    None => empty_ints(),
+  };
+  return empty_ints();
+}
+
+fn get_str(nodes: &List<JsonNode>, idx: Int) -> String
+  intent "文字列ノードの値（文字列でなければ空）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return "";
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Str(s) => s.clone(),
+      _ => "",
+    },
+    None => "",
+  };
+  return "";
+}
+
+fn get_num(nodes: &List<JsonNode>, idx: Int) -> Float
+  intent "数値ノードの値（数値でなければ 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return 0.0;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Int(v) => to_float(v),
+      JsonNode.Float(v) => v,
+      _ => 0.0,
+    },
+    None => 0.0,
+  };
+  return 0.0;
+}
+
+fn get_bool(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "真偽ノードの値（真偽でなければ false）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Bool(v) => v,
+      _ => false,
+    },
+    None => false,
+  };
+  return false;
+}
+
+fn is_num(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "数値ノードか"
+  requires none
+  ensures none
+  effects none
+{
+  let k = node_kind(&nodes, idx);
+  return k == 2 || k == 3;
+}
+
+// --- 出力 JSON の組み立て（平坦ノード表） ---
+
+fn b_str(b: &mut List<JsonNode>, s: String) -> Int
+  intent "文字列ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Str(s));
+  return b.len() - 1;
+}
+
+fn b_num(b: &mut List<JsonNode>, v: Float) -> Int
+  intent "数値ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Float(v));
+  return b.len() - 1;
+}
+
+fn b_int(b: &mut List<JsonNode>, v: Int) -> Int
+  intent "整数ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Int(v));
+  return b.len() - 1;
+}
+
+fn b_bool(b: &mut List<JsonNode>, v: Bool) -> Int
+  intent "真偽ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Bool(v));
+  return b.len() - 1;
+}
+
+fn b_null(b: &mut List<JsonNode>) -> Int
+  intent "null ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Null);
+  return b.len() - 1;
+}
+
+fn b_arr(b: &mut List<JsonNode>, items: List<Int>) -> Int
+  intent "配列ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Array(items));
+  return b.len() - 1;
+}
+
+fn b_obj(b: &mut List<JsonNode>, fields: List<JsonField>) -> Int
+  intent "オブジェクトノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Object(fields));
+  return b.len() - 1;
+}
+
+fn empty_fields() -> List<JsonField>
+  intent "空の項目一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn copy_node(b: &mut List<JsonNode>, nodes: &List<JsonNode>, idx: Int) -> Int
+  intent "入力 JSON の部分木を出力の平坦ノード表へ写す（数値表記を保つ）"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Null => {
+          return b_null(&mut b);
+        }
+        JsonNode.Bool(v) => {
+          return b_bool(&mut b, v);
+        }
+        JsonNode.Int(v) => {
+          return b_int(&mut b, v);
+        }
+        JsonNode.Float(v) => {
+          return b_num(&mut b, v);
+        }
+        JsonNode.Str(v) => {
+          return b_str(&mut b, v.clone());
+        }
+        JsonNode.Array(items) => {
+          let mut copied = empty_ints();
+          let mut i = 0;
+          while i < items.len() {
+            copied.push(copy_node(&mut b, &nodes, int_at(&items, i)));
+            i = i + 1;
+          }
+          return b_arr(&mut b, copied);
+        }
+        JsonNode.Object(fields) => {
+          let mut copied_fields = empty_fields();
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                let child = copy_node(&mut b, &nodes, f.index());
+                copied_fields.push(JsonField.new(f.name(), child));
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return b_obj(&mut b, copied_fields);
+        }
+      }
+    }
+    None => {
+      return b_null(&mut b);
+    }
+  }
+  return b_null(&mut b);
+}
+
+// --- 判定の補助 ---
+
+fn eps() -> Float
+  intent "測定誤差の許容幅（mm、固定値）"
+  requires none
+  ensures none
+  effects none
+{
+  return 0.000001;
+}
+
+fn fabs(v: Float) -> Float
+  intent "絶対値"
+  requires none
+  ensures none
+  effects none
+{
+  if v < 0.0 {
+    return 0.0 - v;
+  }
+  return v;
+}
+
+fn within_tol(measured: Float, nominal: Float, plus: Float, minus: Float) -> Bool
+  intent "測定値が宣言公差内か（測定誤差の許容幅を外側に足す）"
+  requires none
+  ensures none
+  effects none
+{
+  return measured >= nominal - minus - eps() && measured <= nominal + plus + eps();
+}
+
+fn add_jcheck(checks: &mut List<JCheck>, id: String, status: String, scope: String, reason: String, measured: Int, declared: Int)
+  intent "検査結果を1件追加する"
+  requires none
+  ensures none
+  effects none
+{
+  checks.push(JCheck { id: id, status: status, scope: scope, reason: reason, measured: measured, declared: declared });
+}
+
+fn empty_checks() -> List<JCheck>
+  intent "空の検査結果一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn empty_floats() -> List<Float>
+  intent "空の小数一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn empty_bools() -> List<Bool>
+  intent "空の真偽一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn bool_at(xs: &List<Bool>, i: Int) -> Bool
+  intent "真偽一覧の要素（範囲外は false）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v,
+    None => false,
+  };
+  return false;
+}
+
+fn find_dim(nodes: &List<JsonNode>, root: Int, id: String) -> DimInfo
+  intent "dimensions から id で寸法宣言を探す"
+  requires none
+  ensures none
+  effects none
+{
+  let dims = arr_items(&nodes, field_idx(&nodes, root, "dimensions"));
+  let mut i = 0;
+  while i < dims.len() {
+    let d = int_at(&dims, i);
+    if get_str(&nodes, field_idx(&nodes, d, "id")) == id {
+      return DimInfo { found: true, nominal: get_num(&nodes, field_idx(&nodes, d, "nominal_mm")), plus: get_num(&nodes, field_idx(&nodes, d, "tol_plus_mm")), minus: get_num(&nodes, field_idx(&nodes, d, "tol_minus_mm")), node: d };
+    }
+    i = i + 1;
+  }
+  return DimInfo { found: false, nominal: 0.0, plus: 0.0, minus: 0.0, node: -1 };
+}
+
+fn num_field(nodes: &List<JsonNode>, obj: Int, key: String) -> Float
+  intent "オブジェクトの数値項目（無ければ 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  return get_num(&nodes, field_idx(&nodes, obj, key));
+}
+
+fn arr_num(nodes: &List<JsonNode>, arr: Int, i: Int) -> Float
+  intent "配列の数値要素（無ければ 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  let items = arr_items(&nodes, arr);
+  return get_num(&nodes, int_at(&items, i));
+}
+
+fn wall_within_tol(mn: &List<JsonNode>, readback: Int, sn: &List<JsonNode>, thickness_decl: Int) -> Bool
+  intent "壁の板厚測定値があれば宣言公差内か（無ければ底板のみで判定）"
+  requires none
+  ensures none
+  effects none
+{
+  let wall_idx = field_idx(&mn, readback, "wall_thickness_mm");
+  if !is_num(&mn, wall_idx) {
+    return true;
+  }
+  return within_tol(get_num(&mn, wall_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus"));
+}
+
+fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
+  intent "仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = empty_nodes_j();
+  let mut checks = empty_checks();
+
+  let meas_ok = get_bool(&mn, field_idx(&mn, mroot, "ok"));
+  let readback = field_idx(&mn, mroot, "readback");
+  let has_readback = meas_ok && node_kind(&mn, readback) == 6;
+  let generated = field_idx(&mn, mroot, "generated");
+  let has_generated = node_kind(&mn, generated) == 6;
+
+  // --- 往復検査（stage2 必須） ---
+  let rb_bbox = field_idx(&mn, readback, "bbox_size_mm");
+  let rb_volume = num_field(&mn, readback, "volume_mm3");
+  let mut rt_measured = b_null(&mut b);
+  if has_readback {
+    let bb_copy = copy_node(&mut b, &mn, rb_bbox);
+    let vol_node = b_num(&mut b, rb_volume);
+    let valid_node = b_bool(&mut b, get_bool(&mn, field_idx(&mn, readback, "is_valid")));
+    let mut fields = empty_fields();
+    fields.push(JsonField.new("bbox_size_mm", bb_copy));
+    fields.push(JsonField.new("volume_mm3", vol_node));
+    fields.push(JsonField.new("is_valid", valid_node));
+    rt_measured = b_obj(&mut b, fields);
+  }
+  let mut rt_declared = b_null(&mut b);
+  if has_generated {
+    let gen_bbox = field_idx(&mn, generated, "bbox_size_mm");
+    let bb_copy = copy_node(&mut b, &mn, gen_bbox);
+    let vol_node = b_num(&mut b, num_field(&mn, generated, "volume_mm3"));
+    let mut fields = empty_fields();
+    fields.push(JsonField.new("bbox_size_mm", bb_copy));
+    fields.push(JsonField.new("volume_mm3", vol_node));
+    rt_declared = b_obj(&mut b, fields);
+  }
+  if !has_readback {
+    add_jcheck(&mut checks, "roundtrip", "fail", "stage2", "STEPの読み戻し測定が得られていない（読み戻し失敗）", rt_measured, rt_declared);
+  } else if !get_bool(&mn, field_idx(&mn, readback, "is_valid")) || num_field(&mn, readback, "solid_count") < 1.0 {
+    add_jcheck(&mut checks, "roundtrip", "fail", "stage2", "読み戻した形状が妥当でない、またはソリッドが無い", rt_measured, rt_declared);
+  } else if has_generated {
+    let gen_bbox = field_idx(&mn, generated, "bbox_size_mm");
+    let mut same = true;
+    let mut axis = 0;
+    while axis < 3 {
+      if fabs(arr_num(&mn, rb_bbox, axis) - arr_num(&mn, gen_bbox, axis)) > eps() {
+        same = false;
+      }
+      axis = axis + 1;
+    }
+    if fabs(rb_volume - num_field(&mn, generated, "volume_mm3")) > 0.001 {
+      same = false;
+    }
+    if same {
+      add_jcheck(&mut checks, "roundtrip", "pass", "stage2", "書き出したSTEPを読み戻した外形・体積が生成時と一致する", rt_measured, rt_declared);
+    } else {
+      add_jcheck(&mut checks, "roundtrip", "fail", "stage2", "読み戻した外形・体積が生成時と一致しない", rt_measured, rt_declared);
+    }
+  } else {
+    add_jcheck(&mut checks, "roundtrip", "pass", "stage2", "既存STEPの読み戻し測定が得られ、形状が妥当である（測定モード）", rt_measured, rt_declared);
+  }
+
+  // --- 外形寸法（stage2 必須） ---
+  let dim_l = find_dim(&sn, sroot, "flange_length");
+  let dim_w = find_dim(&sn, sroot, "flange_width");
+  let dim_h = find_dim(&sn, sroot, "height");
+  let mut outer_measured = b_null(&mut b);
+  if has_readback {
+    outer_measured = copy_node(&mut b, &mn, rb_bbox);
+  }
+  let mut outer_declared_items = empty_ints();
+  if dim_l.found {
+    outer_declared_items.push(copy_node(&mut b, &sn, dim_l.node));
+  }
+  if dim_w.found {
+    outer_declared_items.push(copy_node(&mut b, &sn, dim_w.node));
+  }
+  if dim_h.found {
+    outer_declared_items.push(copy_node(&mut b, &sn, dim_h.node));
+  }
+  let outer_declared = b_arr(&mut b, outer_declared_items);
+  if !dim_l.found || !dim_w.found || !dim_h.found {
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "段2対応形状に必要な寸法id（flange_length/flange_width/height）が宣言に無い", outer_measured, outer_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻し測定が無いため外形を照合できない", outer_measured, outer_declared);
+  } else if within_tol(arr_num(&mn, rb_bbox, 0), dim_l.nominal, dim_l.plus, dim_l.minus) && within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus) && within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus) {
+    add_jcheck(&mut checks, "outer_dimensions", "pass", "stage2", "読み戻した外形寸法が宣言公差内である", outer_measured, outer_declared);
+  } else {
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻した外形寸法が宣言公差の外である", outer_measured, outer_declared);
+  }
+
+  // --- envelope 上限（stage2） ---
+  let envelope = field_idx(&sn, sroot, "envelope_mm");
+  let mut env_measured = b_null(&mut b);
+  if has_readback {
+    env_measured = copy_node(&mut b, &mn, rb_bbox);
+  }
+  let mut env_declared = b_null(&mut b);
+  if envelope >= 0 {
+    env_declared = copy_node(&mut b, &sn, envelope);
+  }
+  if envelope < 0 {
+    add_jcheck(&mut checks, "envelope", "unverified", "stage2", "envelope_mm 未宣言のため上限照合は未検証", env_measured, env_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "envelope", "fail", "stage2", "読み戻し測定が無いため envelope を照合できない", env_measured, env_declared);
+  } else if arr_num(&mn, rb_bbox, 0) <= num_field(&sn, envelope, "x_max") + eps() && arr_num(&mn, rb_bbox, 1) <= num_field(&sn, envelope, "y_max") + eps() && arr_num(&mn, rb_bbox, 2) <= num_field(&sn, envelope, "z_max") + eps() {
+    add_jcheck(&mut checks, "envelope", "pass", "stage2", "外形が envelope 上限の内側である", env_measured, env_declared);
+  } else {
+    add_jcheck(&mut checks, "envelope", "fail", "stage2", "外形が envelope 上限を超える", env_measured, env_declared);
+  }
+
+  // --- 板厚（stage2 必須） ---
+  let material = field_idx(&sn, sroot, "material");
+  let thickness_decl = field_idx(&sn, material, "thickness_mm");
+  let mut thick_measured = b_null(&mut b);
+  let thick_value_idx = field_idx(&mn, readback, "thickness_mm");
+  if has_readback && is_num(&mn, thick_value_idx) {
+    thick_measured = b_num(&mut b, get_num(&mn, thick_value_idx));
+  }
+  let mut thick_declared = b_null(&mut b);
+  if thickness_decl >= 0 {
+    thick_declared = copy_node(&mut b, &sn, thickness_decl);
+  }
+  if thickness_decl < 0 {
+    add_jcheck(&mut checks, "thickness", "fail", "stage2", "material.thickness_mm が宣言に無い", thick_measured, thick_declared);
+  } else if !has_readback || !is_num(&mn, thick_value_idx) {
+    add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻しから板厚を測定できていない", thick_measured, thick_declared);
+  } else if within_tol(get_num(&mn, thick_value_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) && wall_within_tol(&mn, readback, &sn, thickness_decl) {
+    add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻した底板と壁の板厚（面を特定した平行平面の間隔）が宣言公差内である", thick_measured, thick_declared);
+  } else {
+    add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻した板厚が宣言公差の外である", thick_measured, thick_declared);
+  }
+
+  // --- 穴径・穴位置（宣言があれば stage2 必須） ---
+  let holes_decl = field_idx(&sn, sroot, "holes");
+  let hole_groups = arr_items(&sn, holes_decl);
+  let mut dx = empty_floats();
+  let mut dy = empty_floats();
+  let mut d_nom = empty_floats();
+  let mut d_plus = empty_floats();
+  let mut d_minus = empty_floats();
+  let mut d_postol = empty_floats();
+  let mut gi = 0;
+  while gi < hole_groups.len() {
+    let g = int_at(&hole_groups, gi);
+    let dia = field_idx(&sn, g, "diameter_mm");
+    let centers = arr_items(&sn, field_idx(&sn, g, "centers_mm"));
+    let mut ci2 = 0;
+    while ci2 < centers.len() {
+      let c = int_at(&centers, ci2);
+      dx.push(arr_num(&sn, c, 0));
+      dy.push(arr_num(&sn, c, 1));
+      d_nom.push(num_field(&sn, dia, "nominal"));
+      d_plus.push(num_field(&sn, dia, "tol_plus"));
+      d_minus.push(num_field(&sn, dia, "tol_minus"));
+      d_postol.push(num_field(&sn, g, "position_tol_mm"));
+      ci2 = ci2 + 1;
+    }
+    gi = gi + 1;
+  }
+  let meas_holes = arr_items(&mn, field_idx(&mn, readback, "holes"));
+  let mut mx = empty_floats();
+  let mut my = empty_floats();
+  let mut m_dia = empty_floats();
+  let mut m_axis_z = empty_floats();
+  let mut mi = 0;
+  while mi < meas_holes.len() {
+    let h = int_at(&meas_holes, mi);
+    let center = field_idx(&mn, h, "center_mm");
+    mx.push(arr_num(&mn, center, 0));
+    my.push(arr_num(&mn, center, 1));
+    m_dia.push(num_field(&mn, h, "diameter_mm"));
+    m_axis_z.push(fabs(arr_num(&mn, field_idx(&mn, h, "axis_direction"), 2)));
+    mi = mi + 1;
+  }
+  // 宣言穴ごとに、位置公差内で最も近い未使用の測定穴を対応づける。
+  let mut used = empty_bools();
+  let mut ui = 0;
+  while ui < mx.len() {
+    used.push(false);
+    ui = ui + 1;
+  }
+  let mut matched = empty_ints();
+  let mut di = 0;
+  while di < dx.len() {
+    let tol = float_at(&d_postol, di) + eps();
+    let mut best = -1;
+    let mut best_d2 = 0.0;
+    let mut mj = 0;
+    while mj < mx.len() {
+      if !bool_at(&used, mj) {
+        let ex = float_at(&mx, mj) - float_at(&dx, di);
+        let ey = float_at(&my, mj) - float_at(&dy, di);
+        let d2 = ex * ex + ey * ey;
+        if d2 <= tol * tol && (best < 0 || d2 < best_d2) {
+          best = mj;
+          best_d2 = d2;
+        }
+      }
+      mj = mj + 1;
+    }
+    if best >= 0 {
+      // used[best] を true にする（List は要素の差し替えが無いため作り直す）
+      let mut next_used = empty_bools();
+      let mut uj = 0;
+      while uj < used.len() {
+        next_used.push(bool_at(&used, uj) || uj == best);
+        uj = uj + 1;
+      }
+      used = next_used;
+    }
+    matched.push(best);
+    di = di + 1;
+  }
+  let mut holes_measured = b_null(&mut b);
+  if has_readback {
+    holes_measured = copy_node(&mut b, &mn, field_idx(&mn, readback, "holes"));
+  }
+  let mut holes_declared = b_null(&mut b);
+  if holes_decl >= 0 {
+    holes_declared = copy_node(&mut b, &sn, holes_decl);
+  }
+  let mut holes_measured2 = b_null(&mut b);
+  if has_readback {
+    holes_measured2 = copy_node(&mut b, &mn, field_idx(&mn, readback, "holes"));
+  }
+  let mut holes_declared2 = b_null(&mut b);
+  if holes_decl >= 0 {
+    holes_declared2 = copy_node(&mut b, &sn, holes_decl);
+  }
+  if dx.len() == 0 {
+    add_jcheck(&mut checks, "hole_position", "unverified", "optional", "holes 未宣言のため穴位置の照合は未検証", holes_measured, holes_declared);
+    add_jcheck(&mut checks, "hole_diameter", "unverified", "optional", "holes 未宣言のため穴径の照合は未検証", holes_measured2, holes_declared2);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "hole_position", "fail", "stage2", "読み戻し測定が無いため穴位置を照合できない", holes_measured, holes_declared);
+    add_jcheck(&mut checks, "hole_diameter", "fail", "stage2", "読み戻し測定が無いため穴径を照合できない", holes_measured2, holes_declared2);
+  } else {
+    let mut pos_ok = mx.len() == dx.len();
+    let mut dia_ok = mx.len() == dx.len();
+    let mut k = 0;
+    while k < dx.len() {
+      let m = int_at(&matched, k);
+      if m < 0 {
+        pos_ok = false;
+        dia_ok = false;
+      } else {
+        if float_at(&m_axis_z, m) < 0.999999 {
+          pos_ok = false;
+        }
+        if !within_tol(float_at(&m_dia, m), float_at(&d_nom, k), float_at(&d_plus, k), float_at(&d_minus, k)) {
+          dia_ok = false;
+        }
+      }
+      k = k + 1;
+    }
+    if pos_ok {
+      add_jcheck(&mut checks, "hole_position", "pass", "stage2", "読み戻した穴中心（円筒軸から取得）が宣言位置公差内である", holes_measured, holes_declared);
+    } else {
+      add_jcheck(&mut checks, "hole_position", "fail", "stage2", "読み戻した穴中心が宣言位置公差の外、または穴数が一致しない", holes_measured, holes_declared);
+    }
+    if dia_ok {
+      add_jcheck(&mut checks, "hole_diameter", "pass", "stage2", "読み戻した穴径（円筒半径の2倍）が宣言公差内である", holes_measured2, holes_declared2);
+    } else {
+      add_jcheck(&mut checks, "hole_diameter", "fail", "stage2", "読み戻した穴径が宣言公差の外、または穴数が一致しない", holes_measured2, holes_declared2);
+    }
+  }
+
+  // --- 体積・質量上限（宣言があれば stage2） ---
+  let volume_cm3 = rb_volume / 1000.0;
+  let volume_max_idx = field_idx(&sn, sroot, "volume_max_cm3");
+  let mut vol_measured = b_null(&mut b);
+  if has_readback {
+    vol_measured = b_num(&mut b, volume_cm3);
+  }
+  let mut vol_declared = b_null(&mut b);
+  if volume_max_idx >= 0 {
+    vol_declared = copy_node(&mut b, &sn, volume_max_idx);
+  }
+  if volume_max_idx < 0 {
+    add_jcheck(&mut checks, "volume", "unverified", "optional", "volume_max_cm3 未宣言のため体積上限の照合は未検証", vol_measured, vol_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "volume", "fail", "stage2", "読み戻し測定が無いため体積を照合できない", vol_measured, vol_declared);
+  } else if volume_cm3 <= get_num(&sn, volume_max_idx) + 0.000001 {
+    add_jcheck(&mut checks, "volume", "pass", "stage2", "読み戻した体積が宣言上限の内側である", vol_measured, vol_declared);
+  } else {
+    add_jcheck(&mut checks, "volume", "fail", "stage2", "読み戻した体積が宣言上限を超える", vol_measured, vol_declared);
+  }
+
+  let mass_max_idx = field_idx(&sn, sroot, "mass_max_g");
+  let density_idx = field_idx(&sn, material, "density_g_cm3");
+  let mut mass_measured = b_null(&mut b);
+  if has_readback && density_idx >= 0 {
+    mass_measured = b_num(&mut b, volume_cm3 * get_num(&sn, density_idx));
+  }
+  let mut mass_declared = b_null(&mut b);
+  if mass_max_idx >= 0 {
+    mass_declared = copy_node(&mut b, &sn, mass_max_idx);
+  }
+  if mass_max_idx < 0 && density_idx < 0 {
+    add_jcheck(&mut checks, "mass", "unverified", "optional", "density/mass_max_g 未宣言のため質量上限の照合は未検証", mass_measured, mass_declared);
+  } else if mass_max_idx < 0 || density_idx < 0 {
+    add_jcheck(&mut checks, "mass", "unverified", "conformance", "density と mass_max_g の一方しか無いため質量上限の照合は未検証", mass_measured, mass_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "mass", "fail", "stage2", "読み戻し測定が無いため質量を照合できない", mass_measured, mass_declared);
+  } else if volume_cm3 * get_num(&sn, density_idx) <= get_num(&sn, mass_max_idx) + 0.000001 {
+    add_jcheck(&mut checks, "mass", "pass", "stage2", "体積と宣言密度から算出した質量が宣言上限の内側である", mass_measured, mass_declared);
+  } else {
+    add_jcheck(&mut checks, "mass", "fail", "stage2", "算出した質量が宣言上限を超える", mass_measured, mass_declared);
+  }
+
+  // --- 未検証の明示（段3以降・承認境界） ---
+  let manufacturing = field_idx(&sn, sroot, "manufacturing");
+  let rules = field_idx(&sn, manufacturing, "rules");
+  let bend_idx = field_idx(&sn, rules, "bend_radius_min_mm");
+  let bend_measured = b_null(&mut b);
+  let mut bend_declared = b_null(&mut b);
+  if bend_idx >= 0 {
+    bend_declared = copy_node(&mut b, &sn, bend_idx);
+  }
+  if bend_idx >= 0 {
+    add_jcheck(&mut checks, "bend_radius", "unverified", "conformance", "生成モデルは曲げRを付けない（鋭角とする）ため、曲げ半径の照合は未検証", bend_measured, bend_declared);
+  } else {
+    add_jcheck(&mut checks, "bend_radius", "unverified", "optional", "曲げ半径の下限が未宣言のため照合は未検証", bend_measured, bend_declared);
+  }
+
+  let clearance = field_idx(&sn, sroot, "clearance");
+  let clear_measured = b_null(&mut b);
+  let mut clear_declared = b_null(&mut b);
+  if clearance >= 0 {
+    clear_declared = copy_node(&mut b, &sn, clearance);
+  }
+  if clearance >= 0 {
+    add_jcheck(&mut checks, "interference", "unverified", "conformance", "相手形状が無いため干渉・最小すきまの照合は未検証（段3）", clear_measured, clear_declared);
+  } else {
+    add_jcheck(&mut checks, "interference", "unverified", "optional", "clearance 未宣言のため干渉の照合は未検証", clear_measured, clear_declared);
+  }
+
+  let rules_measured = b_null(&mut b);
+  let mut rules_declared = b_null(&mut b);
+  if rules >= 0 {
+    rules_declared = copy_node(&mut b, &sn, rules);
+  }
+  if rules >= 0 {
+    add_jcheck(&mut checks, "manufacturing_rules", "unverified", "conformance", "製造条件の本格検査は段3のため未検証", rules_measured, rules_declared);
+  } else {
+    add_jcheck(&mut checks, "manufacturing_rules", "unverified", "optional", "manufacturing.rules 未宣言のため製造規則の検査は未検証", rules_measured, rules_declared);
+  }
+
+  let effects_idx = field_idx(&sn, sroot, "effects");
+  let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
+  let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
+  let eff_measured = b_null(&mut b);
+  let mut eff_declared = b_null(&mut b);
+  if effects_idx >= 0 {
+    eff_declared = copy_node(&mut b, &sn, effects_idx);
+  }
+  if network == "none" && !machine_send {
+    add_jcheck(&mut checks, "effects_approval", "pass", "conformance", "承認境界を要する効果は宣言されていない", eff_measured, eff_declared);
+  } else {
+    add_jcheck(&mut checks, "effects_approval", "unverified", "conformance", "network/machine_send は人間の承認境界が要るため未検証", eff_measured, eff_declared);
+  }
+
+  // --- 判定（ADR 0001 決定3） ---
+  let mut any_fail = false;
+  let mut stage2_fail = false;
+  let mut stage2_unverified = false;
+  let mut overall_unverified = false;
+  let mut ci = 0;
+  while ci < checks.len() {
+    match checks.get(ci) {
+      Some(c) => {
+        if c.status == "fail" {
+          any_fail = true;
+          if c.scope == "stage2" {
+            stage2_fail = true;
+          }
+        }
+        if c.status == "unverified" {
+          if c.scope == "stage2" {
+            stage2_unverified = true;
+          }
+          if c.scope != "optional" {
+            overall_unverified = true;
+          }
+        }
+      }
+      None => {}
+    }
+    ci = ci + 1;
+  }
+  let mut stage2 = "pass";
+  if stage2_fail {
+    stage2 = "fail";
+  } else if stage2_unverified {
+    stage2 = "unverified";
+  }
+  let mut overall = "pass";
+  if any_fail {
+    overall = "fail";
+  } else if overall_unverified {
+    overall = "unverified";
+  }
+  let conformance = overall.clone();
+  let mut conformance_reason = "未検証の必須検査が残るため、成果物が仕様に適合するとは言えない";
+  if overall == "fail" {
+    conformance_reason = "不合格の検査があるため適合しない";
+  } else if overall == "pass" {
+    conformance_reason = "すべての必須検査が合格";
+  }
+  let mut code = 0;
+  if overall == "fail" {
+    code = 1;
+  }
+
+  // --- 出力 JSON の組み立て ---
+  let mut check_items = empty_ints();
+  let mut cj = 0;
+  while cj < checks.len() {
+    match checks.get(cj) {
+      Some(c) => {
+        let id_node = b_str(&mut b, c.id.clone());
+        let status_node = b_str(&mut b, c.status.clone());
+        let scope_node = b_str(&mut b, c.scope.clone());
+        let reason_node = b_str(&mut b, c.reason.clone());
+        let mut fields = empty_fields();
+        fields.push(JsonField.new("id", id_node));
+        fields.push(JsonField.new("status", status_node));
+        fields.push(JsonField.new("scope", scope_node));
+        fields.push(JsonField.new("measured", c.measured));
+        fields.push(JsonField.new("declared", c.declared));
+        fields.push(JsonField.new("reason", reason_node));
+        check_items.push(b_obj(&mut b, fields));
+      }
+      None => {}
+    }
+    cj = cj + 1;
+  }
+  let checks_node = b_arr(&mut b, check_items);
+  let name_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "name")));
+  let version_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "version")));
+  let spec_node = copy_node(&mut b, &sn, sroot);
+  let mut files_node = b_null(&mut b);
+  let files_idx = field_idx(&mn, mroot, "files");
+  if files_idx >= 0 {
+    files_node = copy_node(&mut b, &mn, files_idx);
+  }
+  let stage2_node = b_str(&mut b, stage2);
+  let overall_node = b_str(&mut b, overall);
+  let conformance_node = b_str(&mut b, conformance);
+  let reason_node = b_str(&mut b, conformance_reason);
+  let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("name", name_node));
+  root_fields.push(JsonField.new("version", version_node));
+  root_fields.push(JsonField.new("spec", spec_node));
+  root_fields.push(JsonField.new("files", files_node));
+  root_fields.push(JsonField.new("checks", checks_node));
+  root_fields.push(JsonField.new("stage2", stage2_node));
+  root_fields.push(JsonField.new("overall", overall_node));
+  root_fields.push(JsonField.new("conformance", conformance_node));
+  root_fields.push(JsonField.new("conformance_reason", reason_node));
+  let root = b_obj(&mut b, root_fields);
+  let value = JsonValue.new(b, root);
+  let json_text = match json.stringify(&value) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "",
+  };
+  return Output { json: json_text, code: code };
+}
+
+fn empty_nodes_j() -> List<JsonNode>
+  intent "空の JSON ノード一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn simple_output(reason: String) -> Output
+  intent "入力が読めない場合の不合格出力"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = empty_nodes_j();
+  let id_node = b_str(&mut b, "input");
+  let status_node = b_str(&mut b, "fail");
+  let scope_node = b_str(&mut b, "stage2");
+  let measured_node = b_null(&mut b);
+  let declared_node = b_null(&mut b);
+  let reason_node = b_str(&mut b, reason);
+  let mut fields = empty_fields();
+  fields.push(JsonField.new("id", id_node));
+  fields.push(JsonField.new("status", status_node));
+  fields.push(JsonField.new("scope", scope_node));
+  fields.push(JsonField.new("measured", measured_node));
+  fields.push(JsonField.new("declared", declared_node));
+  fields.push(JsonField.new("reason", reason_node));
+  let check_node = b_obj(&mut b, fields);
+  let mut items = empty_ints();
+  items.push(check_node);
+  let checks_node = b_arr(&mut b, items);
+  let stage2_node = b_str(&mut b, "fail");
+  let overall_node = b_str(&mut b, "fail");
+  let conformance_node = b_str(&mut b, "fail");
+  let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("checks", checks_node));
+  root_fields.push(JsonField.new("stage2", stage2_node));
+  root_fields.push(JsonField.new("overall", overall_node));
+  root_fields.push(JsonField.new("conformance", conformance_node));
+  let root = b_obj(&mut b, root_fields);
+  let value = JsonValue.new(b, root);
+  let json_text = match json.stringify(&value) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "",
+  };
+  return Output { json: json_text, code: 1 };
+}
+
+pub fn main() -> Int
+  intent "仕様 JSON と測定 JSON を照合し、結果 JSON を標準出力へ出して終了コードで合否を返す"
+  requires none
+  ensures none
+  effects console, env, fs.read, process
+{
+  let args = env.args();
+  if args.len() != 2 {
+    let out = simple_output("使い方: judge <仕様JSON> <測定JSON>");
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  let mut spec_path = "";
+  let mut meas_path = "";
+  match args.get(0) {
+    Some(a) => {
+      spec_path = a.clone();
+    }
+    None => {}
+  }
+  match args.get(1) {
+    Some(a) => {
+      meas_path = a.clone();
+    }
+    None => {}
+  }
+  match fs.read(&Path.new(&spec_path)) {
+    Ok(spec_text) => {
+      match fs.read(&Path.new(&meas_path)) {
+        Ok(meas_text) => {
+          match json.parse(&spec_text.as_bytes()) {
+            Ok(spec_value) => {
+              match json.parse(&meas_text.as_bytes()) {
+                Ok(meas_value) => {
+                  let out = evaluate(&spec_value.nodes(), spec_value.root(), &meas_value.nodes(), meas_value.root());
+                  console.log(&out.json);
+                  process.exit(out.code);
+                  return out.code;
+                }
+                Err(_) => {
+                  let out = simple_output(cat("測定JSONとして読めない: ", meas_path));
+                  console.log(&out.json);
+                  process.exit(out.code);
+                  return out.code;
+                }
+              }
+            }
+            Err(_) => {
+              let out = simple_output(cat("仕様JSONとして読めない: ", spec_path));
+              console.log(&out.json);
+              process.exit(out.code);
+              return out.code;
+            }
+          }
+        }
+        Err(_) => {
+          let out = simple_output(cat("測定ファイルを読めない: ", meas_path));
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+      }
+    }
+    Err(_) => {
+      let out = simple_output(cat("仕様ファイルを読めない: ", spec_path));
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
+    }
+  }
+  return 1;
+}
