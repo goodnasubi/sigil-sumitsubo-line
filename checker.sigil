@@ -1816,7 +1816,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
     ki = ki + 1;
   }
 
-  // 標準締結部品参照（段6a、ADR 0007）。規格品は生成せず、規格・呼び・
+  // 標準締結部品参照（段6a・6d、ADR 0007）。規格品は生成せず、規格・呼び・
   // 出典と占有形状（干渉検査に使う簡略形状）だけを宣言する。規格値の正しさは
   // 検証しない（出典を宣言し、確認できない範囲は判定で未検証と表示する）。
   let fasteners = arr_items(&nodes, field_idx(&nodes, root, "fasteners"));
@@ -1844,7 +1844,6 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
       } else if contains_str(&instances, instance.clone()) {
         external_problems.push(cat("インスタンス名が重複している: ", instance.clone()));
       } else {
-        bolt_instances.push(instance.clone());
         instances.push(instance.clone());
       }
       if get_str(&nodes, field_idx(&nodes, entry, "standard")) == "" {
@@ -1862,19 +1861,31 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
       } else {
         let mut occ_allowed = empty_strings();
         occ_allowed.push("kind");
-        occ_allowed.push("shank_diameter_mm");
-        occ_allowed.push("shank_length_mm");
-        occ_allowed.push("head_diameter_mm");
-        occ_allowed.push("head_height_mm");
+        let occ_kind = get_str(&nodes, field_idx(&nodes, occ, "kind"));
+        if occ_kind == "nut" || occ_kind == "washer" {
+          occ_allowed.push("outer_diameter_mm");
+          occ_allowed.push("inner_diameter_mm");
+          occ_allowed.push("thickness_mm");
+          if !pos_num_field(&nodes, occ, "outer_diameter_mm") || !pos_num_field(&nodes, occ, "inner_diameter_mm") || !pos_num_field(&nodes, occ, "thickness_mm") {
+            external_problems.push("nut / washer は bolt と異なり outer_diameter_mm / inner_diameter_mm / thickness_mm に正の数値が必要");
+          } else if get_num(&nodes, field_idx(&nodes, occ, "outer_diameter_mm")) <= get_num(&nodes, field_idx(&nodes, occ, "inner_diameter_mm")) {
+            external_problems.push("outer_diameter_mm は inner_diameter_mm より大きい必要がある");
+          }
+        } else if occ_kind == "bolt" {
+          bolt_instances.push(instance.clone());
+          occ_allowed.push("shank_diameter_mm");
+          occ_allowed.push("shank_length_mm");
+          occ_allowed.push("head_diameter_mm");
+          occ_allowed.push("head_height_mm");
+          if !pos_num_field(&nodes, occ, "shank_diameter_mm") || !pos_num_field(&nodes, occ, "shank_length_mm") || !pos_num_field(&nodes, occ, "head_diameter_mm") || !pos_num_field(&nodes, occ, "head_height_mm") {
+            external_problems.push("fasteners[].occupied の shank_diameter_mm / shank_length_mm / head_diameter_mm / head_height_mm は正の数値でなければならない");
+          } else if get_num(&nodes, field_idx(&nodes, occ, "head_diameter_mm")) < get_num(&nodes, field_idx(&nodes, occ, "shank_diameter_mm")) {
+            external_problems.push("fasteners[].occupied.head_diameter_mm は shank_diameter_mm 以上でなければならない");
+          }
+        } else {
+          external_problems.push("fasteners[].occupied.kind は bolt / nut / washer が必要");
+        }
         check_unknown(&nodes, occ, &occ_allowed, "fasteners[].occupied", &mut unknown_problems);
-        if get_str(&nodes, field_idx(&nodes, occ, "kind")) != "bolt" {
-          external_problems.push("fasteners[].occupied.kind は bolt でなければならない（対応は bolt のみ）");
-        }
-        if !pos_num_field(&nodes, occ, "shank_diameter_mm") || !pos_num_field(&nodes, occ, "shank_length_mm") || !pos_num_field(&nodes, occ, "head_diameter_mm") || !pos_num_field(&nodes, occ, "head_height_mm") {
-          external_problems.push("fasteners[].occupied の shank_diameter_mm / shank_length_mm / head_diameter_mm / head_height_mm は正の数値でなければならない");
-        } else if get_num(&nodes, field_idx(&nodes, occ, "head_diameter_mm")) < get_num(&nodes, field_idx(&nodes, occ, "shank_diameter_mm")) {
-          external_problems.push("fasteners[].occupied.head_diameter_mm は shank_diameter_mm 以上でなければならない");
-        }
       }
       check_placement(&nodes, entry, "fasteners[]", &mut external_problems);
     }
@@ -2031,7 +2042,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
         allowed.push("max_gap_mm");
         check_unknown(&nodes, entry, &allowed, "constraints[]", &mut unknown_problems);
         if !contains_str(&bolt_instances, get_str(&nodes, field_idx(&nodes, entry, "a"))) {
-          constraint_problems.push("fastener_gap の a は締結部品名が必要");
+          constraint_problems.push("fastener_gap の a は締結部品名が必要（bolt のみ）");
         }
         let hole = field_idx(&nodes, entry, "b");
         if node_kind(&nodes, hole) != 6 {
