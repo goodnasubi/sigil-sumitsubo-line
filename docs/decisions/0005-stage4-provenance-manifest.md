@@ -98,10 +98,15 @@ Atelier（工房の検品室）は次の JSON を読み込んで表示する。A
 - マニフェスト: `attest.py manifest` の出力（`manifest.json`）。
 - 検証結果: `attest.py verify` の標準出力または `--report`
   （`verify.json`、`sumitsubo-verify-v1`）。キーは `schema`・`part`・
-  `manifest_sha256`・`signature`（`status`／`result`／`action`／`key_id`／
+  `manifest_sha256`・`inputs`（照合に使った仕様・検査結果ファイルの生のバイト列の
+  SHA-256。`spec_file_sha256`／`result_file_sha256`）・`signature`（`status`／`result`／`action`／`key_id`／
   `verified_at`／`forge_attest_exit`／`forge_attest_report`）・
   `checks`（`id`／`status`／`reason`／`expected`／`actual`）・`verified`・
   `identity_note`。
+
+`inputs` は、表示側が Python と同じ正規化 JSON を再現しなくても（浮動小数の
+書き方は言語で異なる）、検証の後に入力ファイルが差し替えられていないことを
+生のバイト列のハッシュで確かめるためのものである。
 
 置き場所と表示の規則は Atelier 側の文書（docs/sumitsubo-view.md）に置く。
 

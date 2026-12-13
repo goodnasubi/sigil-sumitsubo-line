@@ -418,6 +418,12 @@ def cmd_verify(args):
         "schema": VERIFY_SCHEMA,
         "part": manifest.get("part"),
         "manifest_sha256": sha256_file(args.manifest)[0],
+        # 照合に使った入力ファイルそのもの（生のバイト列）の SHA-256。表示側（Atelier）は
+        # 正規化 JSON を再現せずに、検証後に入力が差し替えられていないかをこれで確かめる。
+        "inputs": {
+            "spec_file_sha256": sha256_file(args.spec)[0],
+            "result_file_sha256": sha256_file(args.result)[0],
+        },
         "signature": signature,
         "checks": checks,
         "verified": verdict,

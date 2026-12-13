@@ -250,6 +250,11 @@ def main():
         check("verify 正常系: 全照合 pass", all(c["status"] == "pass" for c in out.get("checks", [])),
               str([c for c in out.get("checks", []) if c["status"] != "pass"]))
         check("verify 正常系: manifest_sha256", out.get("manifest_sha256") == payload["artifact_sha256"])
+        check("verify 正常系: 入力ファイルの生のハッシュ（表示側の差し替え検出用）",
+              out.get("inputs") == {
+                  "spec_file_sha256": hashlib.sha256((base / "spec.json").read_bytes()).hexdigest(),
+                  "result_file_sha256": hashlib.sha256((base / "result.json").read_bytes()).hexdigest()},
+              str(out.get("inputs")))
         proc = attest(*fx.verify_args(base, extra=("--report", str(base / "verify.json"))), cwd=base)
         check("verify: --report に標準出力と同じ内容", proc.returncode == 0
               and (base / "verify.json").read_text(encoding="utf-8") == proc.stdout)
