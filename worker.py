@@ -630,12 +630,17 @@ def pair_required_gap(interference, a, b):
     return float(required)
 
 
-def planar_contact(shape_a, shape_b):
-    """向かい合って同一平面にある平面どうしの接触面積と法線（a 側）を測る。
+def planar_contact(shape_a, shape_b, max_offset=1e-6):
+    """向かい合う平面どうしの接触面積と法線（a 側）を測る。
 
+    面どうしの間隔が max_offset 以内の対について、b 側の面を a 側の
+    平面へ射影した重なり面積を測る（max_offset が既定値の場合は
+    同一平面の接触面積。面接触拘束では許容差 tol_mm を渡し、許容差内の
+    近接でも向かい合う平面の重なりがあるかを測る）。
     曲面どうしの接触は面積 0.0・法線 null として返す（測れないものを
     測れたことにしない。判定側は面積・法線の宣言がある場合に扱う）。
     """
+    from build123d import Location
     from build123d import GeomType
 
     def planar_faces(shape):
@@ -663,10 +668,12 @@ def planar_contact(shape_a, shape_b):
             dot = sum(na[i] * nb[i] for i in range(3))
             if dot > -0.999999:
                 continue
-            offset = abs(sum((cb[i] - ca[i]) * na[i] for i in range(3)))
-            if offset > 1e-6:
+            signed_offset = sum((cb[i] - ca[i]) * na[i] for i in range(3))
+            if abs(signed_offset) > max_offset:
                 continue
-            common = fa & fb
+            projected = fb.moved(Location(tuple(
+                -signed_offset * na[i] for i in range(3))))
+            common = fa & projected
             area = float(common.area) if common else 0.0
             if area > 1e-9:
                 total += area
@@ -676,9 +683,10 @@ def planar_contact(shape_a, shape_b):
     return round(total, 6), best_normal
 
 
-def pair_measure(name_a, shape_a, name_b, shape_b, required_gap, prune):
-    a_min, a_max = shape_aabb(shape_a)
-    b_min, b_max = shape_aabb(shape_b)
+def pair_measure(name_a, shape_a, name_b, shape_b, required_gap, prune,
+                 aabb_a=None, aabb_b=None, contact_max_offset=1e-6):
+    a_min, a_max = aabb_a if aabb_a is not None else shape_aabb(shape_a)
+    b_min, b_max = aabb_b if aabb_b is not None else shape_aabb(shape_b)
     gap = aabb_gap(a_min, a_max, b_min, b_max)
     result = {
         "a": name_a,
@@ -706,8 +714,8 @@ def pair_measure(name_a, shape_a, name_b, shape_b, required_gap, prune):
     distance, point_a, point_b = shape_a.distance_to_with_closest_points(shape_b)
     result["min_distance_mm"] = round(float(distance), 6)
     result["closest_points_mm"] = [_vec(point_a), _vec(point_b)]
-    if distance <= 1e-9:
-        area, normal = planar_contact(shape_a, shape_b)
+    if distance <= contact_max_offset:
+        area, normal = planar_contact(shape_a, shape_b, contact_max_offset)
         result["contact_area_mm2"] = area
         result["contact_normal"] = normal
     else:
@@ -782,8 +790,11 @@ def constraint_measure(constraint, shapes, transforms):
         name_a, name_b = constraint.get("a"), constraint.get("b")
         if name_a not in shapes or name_b not in shapes:
             raise ValueError(f"面接触拘束のインスタンスが無い: {constraint!r}")
+        tol = constraint.get("tol_mm")
+        if not _is_num(tol) or tol < 0:
+            raise ValueError(f"面接触拘束の tol_mm が不正: {constraint!r}")
         measured = pair_measure(name_a, shapes[name_a], name_b, shapes[name_b],
-                                0.0, False)
+                                0.0, False, contact_max_offset=max(float(tol), 1e-9))
         result.update({
             "intersection_volume_mm3": measured["intersection_volume_mm3"],
             "min_distance_mm": measured["min_distance_mm"],
@@ -892,12 +903,16 @@ def cmd_assembly(request_path):
         children.append(shape)
 
     names = [inst["instance"] for inst in instances]
+    # 外形箱はインスタンスごとに1回だけ測る（全対の結果を返すため
+    # 対の列挙自体は O(n^2) だが、詳細測定は前段で絞った対だけになる）
+    aabbs = {name: shape_aabb(shapes[name]) for name in names}
     pairs = []
     for i, name_a in enumerate(names):
         for name_b in names[i + 1:]:
             required = pair_required_gap(interference, name_a, name_b)
             pairs.append(quiet(pair_measure, name_a, shapes[name_a],
-                               name_b, shapes[name_b], required, prune))
+                               name_b, shapes[name_b], required, prune,
+                               aabbs[name_a], aabbs[name_b]))
     constraints = [
         quiet(constraint_measure, c, shapes, transforms)
         for c in req.get("constraints", []) or []

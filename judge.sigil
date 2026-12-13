@@ -2030,8 +2030,14 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
               decl_sq = decl_sq + dv * dv;
               axis = axis + 1;
             }
-            let cosang = dot / j_sqrt(decl_sq);
-            if cosang < j_cos_deg(normal_tol) - 0.000001 {
+            let mut cosang = 0.0 - 1.0;
+            if decl_sq > 0.0 {
+              cosang = dot / j_sqrt(decl_sq);
+            }
+            if decl_sq <= 0.0 {
+              status = "fail";
+              reason = "宣言した期待法線が零ベクトルである";
+            } else if cosang < j_cos_deg(normal_tol) - 0.000001 {
               status = "fail";
               reason = "接触面の法線が宣言した期待法線と許容角度を超えてずれている";
             } else {
@@ -2145,10 +2151,10 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
         add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "面接触拘束の相手と干渉している（交差体積が正）", measured_node, declared_node);
       } else if distance > tol + eps() {
         add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "面接触拘束の距離が許容差を超えている（接触していない）", measured_node, declared_node);
-      } else if distance <= eps() && area <= 0.000001 {
-        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "点・辺での接触であり、面接触になっていない（平面接触面積が無い）", measured_node, declared_node);
+      } else if area <= 0.000001 {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "向かい合う平面の重なりが無く、面接触になっていない（点・辺での近接、または面がずれている）", measured_node, declared_node);
       } else {
-        add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "宣言配置が面接触拘束を満たす（距離が許容差内、平面接触あり）", measured_node, declared_node);
+        add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "宣言配置が面接触拘束を満たす（距離が許容差内、向かい合う平面の重なりあり）", measured_node, declared_node);
       }
     } else if kind == "coaxial" {
       let measured_node = copy_node(&mut b, &mn, meas);

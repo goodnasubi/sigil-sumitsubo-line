@@ -364,6 +364,33 @@ def main():
               and cs["constraint:mount_hole_coaxial"]["measured"]["axis_distance_mm"] > 1,
               f"code={code} {cs.get('constraint:mount_hole_coaxial')}")
 
+        # (h2) 面接触拘束の境界: 許容差内の近接（0.005mm）でも向かい合う
+        #      平面の重なりがあれば合格、辺だけの近接は不合格
+        def near_face(spec):
+            bracket_z(spec, 2.005)
+            # 面積・法線宣言があると離れた接触許可対は不合格になるため外す
+            spec["interference"]["contact_allowed"] = [["cover", "bracket"]]
+        code, out = state_case("near-face", near_face)
+        cs = checks_by_id(out)
+        check("h2-near: 許容差内の近接で平面の重なりがあれば面接触合格",
+              code == 0
+              and cs.get("constraint:bracket_on_cover", {}).get("status") == "pass"
+              and cs["constraint:bracket_on_cover"]["measured"]["contact_area_mm2"] > 1000,
+              f"code={code} {cs.get('constraint:bracket_on_cover')}")
+
+        def edge_near(spec):
+            # ブラケットの footprint がカバーの端と辺で接する位置へずらす
+            spec["parts"][1]["placement"]["translation_mm"] = [120, 0, 2.005]
+            spec["interference"]["contact_allowed"] = []
+            spec["constraints"] = [spec["constraints"][0]]
+        code, out = state_case("edge-near", edge_near)
+        cs = checks_by_id(out)
+        check("h2-edge: 辺だけの近接は面接触不合格（面積0で合格にしない）",
+              code == 1
+              and cs.get("constraint:bracket_on_cover", {}).get("status") == "fail"
+              and cs["constraint:bracket_on_cover"]["measured"]["contact_area_mm2"] == 0.0,
+              f"code={code} {cs.get('constraint:bracket_on_cover')}")
+
         # (i) 効果境界: 通信・宣言外形式・宣言フォルダ外
         d = case_dir("i-effects")
         spec = make_spec(d, lambda s: s["effects"].update(network="allowed"))
