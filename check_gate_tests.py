@@ -111,21 +111,42 @@ def run_scripts(text):
     return scripts
 
 
-def split_words(line):
-    """1行のシェルを、引用符・エスケープを保ったまま、単純コマンドごとの語の列に分ける。
+def commands(script):
+    """スクリプト全体を、単純コマンドごとの語の列にする。
 
-    演算子（``;`` ``&`` ``|`` ``(`` ``)`` ``<`` ``>``）は引用符・エスケープの外にあるものだけが
-    コマンドの区切りで、引用符の中の ``;`` などは語の一部。``#`` は引用符の外で語の先頭にあるときだけ
-    コメントの始まり。引用符は外して語にする。
+    引用符・エスケープの状態は改行をまたいで保つ（引用符の中の改行は区切りではない）。演算子
+    （``;`` ``&`` ``|`` ``(`` ``)`` ``<`` ``>`` と引用符の外の改行）だけがコマンドの区切りで、
+    ``#`` は引用符の外で語の先頭にあるときだけコメント。here-document は引用符の外の ``<<WORD``
+    だけを開始とみなし、本文（終端の行まで）はコマンドとして数えない。引用符は外して語にする。
     """
-    commands = []
-    words = []
-    word = []
-    in_word = False
-    quote = None
+    script = re.sub(r"\\\n", "", script)
+    words, word, in_word, quote = [], [], False, None
+    pending = []  # 終端待ちの here-document: (終端語, <<- か)
+    expect = None  # ``<<`` の直後: 次の語が終端語（値は <<- か）
     index = 0
-    while index < len(line):
-        char = line[index]
+    size = len(script)
+
+    def end_word():
+        nonlocal word, in_word, expect
+        if not in_word:
+            return
+        text = "".join(word)
+        word, in_word = [], False
+        if expect is not None:
+            pending.append((text, expect))
+            expect = None
+        else:
+            words.append(text)
+
+    def end_command():
+        nonlocal words
+        if words:
+            found.append(words)
+        words = []
+
+    found = []
+    while index < size:
+        char = script[index]
         index += 1
         if quote == "'":
             if char == "'":
@@ -135,59 +156,50 @@ def split_words(line):
         elif quote == '"':
             if char == '"':
                 quote = None
-            elif char == "\\" and index < len(line) and line[index] in '"\\$`':
-                word.append(line[index])
+            elif char == "\\" and index < size and script[index] in '"\\$`':
+                word.append(script[index])
                 index += 1
             else:
                 word.append(char)
-        elif char == "\\" and index < len(line):
-            word.append(line[index])
+        elif char == "\\" and index < size:
+            word.append(script[index])
             in_word = True
             index += 1
         elif char in "\"'":
             quote = char
             in_word = True
+        elif char == "\n":
+            end_word()
+            end_command()
+            while pending:  # here-document の本文を終端の行まで読み飛ばす
+                delimiter, dash = pending.pop(0)
+                while index < size:
+                    end = script.find("\n", index)
+                    end = size if end < 0 else end
+                    line = script[index:end]
+                    index = min(end + 1, size)
+                    if (line.strip() if dash else line) == delimiter:
+                        break
         elif char.isspace():
-            if in_word:
-                words.append("".join(word))
-            word, in_word = [], False
+            end_word()
         elif char == "#" and not in_word:
-            break
+            while index < size and script[index] != "\n":
+                index += 1
+        elif char == "<" and script.startswith("<", index) and not script.startswith("<<", index):
+            end_word()
+            index += 1
+            dash = script.startswith("-", index)
+            index += dash
+            expect = dash
         elif char in OPERATORS:
-            if in_word:
-                words.append("".join(word))
-            word, in_word = [], False
-            if words:
-                commands.append(words)
-            words = []
+            end_word()
+            end_command()
         else:
             word.append(char)
             in_word = True
-    if in_word:
-        words.append("".join(word))
-    if words:
-        commands.append(words)
-    return commands
-
-
-HEREDOC = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
-
-
-def commands(script):
-    """スクリプトを単純コマンドの語の列にする（行末の ``\\`` は次の行につなぐ）。
-
-    ヒアドキュメントの本文（開始行の ``<<WORD`` から終端の ``WORD`` まで）はコマンドではないので読み飛ばす。
-    """
-    pending = []  # (終端語, <<- か)
-    for line in re.sub(r"\\\n", " ", script).splitlines():
-        if pending:
-            word, dash = pending[0]
-            if (line.strip() if dash else line) == word:
-                pending.pop(0)
-            continue
-        yield from split_words(line)
-        for match in HEREDOC.finditer(line):
-            pending.append((match.group(2) or match.group(3) or match.group(4), bool(match.group(1))))
+    end_word()
+    end_command()
+    return found
 
 
 def tests_run_by(words):

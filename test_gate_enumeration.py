@@ -182,6 +182,29 @@ class GateEnumeration(unittest.TestCase):
             "      - run: |\n          cat <<EOF\n          x\n          EOF\n          python3 test_a.py\n")
         self.assertEqual(self.run_check().returncode, 0)
 
+    def test_quote_state_spans_lines(self):
+        # 引用符の中の改行はコマンドの区切りではない（echo の引数が複数行にまたがるだけ）。
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          echo \"skipped\n          python3 test_a.py\n          \"\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          echo 'x\n          y'\n          python3 test_a.py\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_quoted_or_commented_heredoc_marker_is_not_a_heredoc(self):
+        # 引用符・コメント内の << は here-document の開始ではない。後続の実行行は数える。
+        for first in ("echo '<<EOF'", 'echo "<<EOF"', "echo hi # <<EOF", "echo a\\<<EOF"):
+            with self.subTest(first=first):
+                self.write_runs(
+                    ["test_a.py"],
+                    f"      - run: |\n          {first}\n          python3 test_a.py\n")
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])
