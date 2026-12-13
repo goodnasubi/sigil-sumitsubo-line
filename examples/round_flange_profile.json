@@ -1,0 +1,169 @@
+{
+  "name": "round_flange_profile",
+  "part_type": "round_flange",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "mass": "g",
+    "density": "g/cm3",
+    "volume": "cm3"
+  },
+  "coordinate_system": {
+    "origin": "flange_bbox_corner",
+    "origin_convention": "corner",
+    "axes": {
+      "x": "length",
+      "y": "width",
+      "z": "height"
+    }
+  },
+  "material": {
+    "name": "aluminum_5052",
+    "density_g_cm3": 2.68
+  },
+  "mass_max_g": 200,
+  "volume_max_cm3": 60,
+  "envelope_mm": {
+    "x_max": 80,
+    "y_max": 80,
+    "z_max": 10
+  },
+  "dimensions": [
+    {
+      "id": "outer_diameter",
+      "nominal_mm": 80,
+      "tol_plus_mm": 0.1,
+      "tol_minus_mm": 0.1
+    },
+    {
+      "id": "flange_thickness",
+      "nominal_mm": 10,
+      "tol_plus_mm": 0.1,
+      "tol_minus_mm": 0.1
+    },
+    {
+      "id": "bore_diameter",
+      "nominal_mm": 20,
+      "tol_plus_mm": 0.021,
+      "tol_minus_mm": 0.0
+    }
+  ],
+  "holes": [
+    {
+      "id": "bore",
+      "centers_mm": [
+        [
+          40,
+          40
+        ]
+      ],
+      "diameter_mm": {
+        "nominal": 20,
+        "tol_plus": 0.021,
+        "tol_minus": 0.0
+      },
+      "fit": "H7",
+      "position_tol_mm": 0.1,
+      "edge_distance_min_mm": 10
+    },
+    {
+      "id": "bolt_holes",
+      "centers_mm": [
+        [
+          61.213203,
+          61.213203
+        ],
+        [
+          18.786797,
+          61.213203
+        ],
+        [
+          18.786797,
+          18.786797
+        ],
+        [
+          61.213203,
+          18.786797
+        ]
+      ],
+      "diameter_mm": {
+        "nominal": 6,
+        "tol_plus": 0.1,
+        "tol_minus": 0.0
+      },
+      "bolt_circle_diameter_mm": {
+        "nominal": 60,
+        "tol_plus": 0.2,
+        "tol_minus": 0.2
+      },
+      "position_tol_mm": 0.2,
+      "edge_distance_min_mm": 5
+    }
+  ],
+  "clearance": {
+    "keepout_ref": "adjacent_part",
+    "keepout_box_mm": {
+      "min_mm": [
+        0,
+        0,
+        20
+      ],
+      "max_mm": [
+        80,
+        80,
+        30
+      ]
+    },
+    "min_gap_mm": 1.0
+  },
+  "manufacturing": {
+    "process": "machining",
+    "rules": {
+      "hole_diameter_min_mm": 3.0,
+      "wall_min_mm": 2.0
+    }
+  },
+  "effects": {
+    "reads": [
+      "spec"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  },
+  "datums": [
+    {
+      "id": "B",
+      "feature": "hole:bore"
+    }
+  ],
+  "geometric_tolerances": [
+    {
+      "id": "outer_line",
+      "kind": "profile_of_line",
+      "feature": "flange.outer",
+      "theoretical_feature": "flange.outer",
+      "value_mm": 0.05
+    },
+    {
+      "id": "top_surface",
+      "kind": "profile_of_surface",
+      "feature": "flange.top",
+      "theoretical_feature": "flange.top",
+      "value_mm": 0.08,
+      "datums": [
+        "B"
+      ]
+    }
+  ],
+  "pmi": {}
+}

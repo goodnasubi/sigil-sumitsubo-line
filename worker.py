@@ -814,6 +814,8 @@ _GEOM_KIND_TO_OCCT = {
     "symmetry": "Symmetry",
     "circular_runout": "CircularRunout",
     "total_runout": "TotalRunout",
+    "profile_of_line": "ProfileOfLine",
+    "profile_of_surface": "ProfileOfSurface",
 }
 _GEOM_OCCT_TO_KIND = {v: k for k, v in _GEOM_KIND_TO_OCCT.items()}
 
