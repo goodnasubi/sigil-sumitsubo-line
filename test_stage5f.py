@@ -391,6 +391,31 @@ def main():
               .get("status") == "fail",
               f"code={code} {cs.get('geometric_tolerance:step1_coaxiality')}")
 
+        # (f) 既存STEP測定: 段長さが宣言公差内でずれた実物でも
+        #     段境界面を実測境界で特定し、段・幾何公差検査が通る。
+        d = case_dir("f-measure-variant")
+        variant = copy.deepcopy(shaft)
+        variant["steps"][0]["length_mm"]["nominal"] = 25.05
+        variant["steps"][1]["length_mm"]["nominal"] = 14.95
+        code, out = run_driver(variant, d)
+        step_path = d / "out" / "stepped_shaft.step"
+        check("f: 公差内ずれの変種シャフトが生成できる",
+              code == 0 and step_path.is_file(), f"code={code}")
+        d2 = case_dir("f-measure")
+        code, out = run_driver(shaft, d2,
+                               extra=("--measure-step", str(step_path)))
+        cs = checks_by_id(out)
+        named = [x.get("name") for x in out.get("named_features", [])]
+        check("f: 実測境界で shaft.face1 を特定し shaft_steps・同軸度・端面直角度が pass",
+              "shaft.face1" in named
+              and cs.get("shaft_steps", {}).get("status") == "pass"
+              and cs.get("geometric_tolerance:step1_coaxiality", {})
+              .get("status") == "pass"
+              and cs.get("geometric_tolerance:end_perpendicularity", {})
+              .get("status") == "pass",
+              f"code={code} named={named} "
+              f"shaft_steps={cs.get('shaft_steps')}")
+
     if failures:
         print(f"失敗: {len(failures)} 件")
         return 1

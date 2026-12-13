@@ -573,24 +573,14 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups,
         features.append(axis_feature(
             "flange.outer", max(outer_cyls, key=lambda c: c["radius_mm"])))
     if part_type == "stepped_shaft" and steps:
-        boundaries = [steps[0]["z_min_mm"]] + [st["z_max_mm"] for st in steps]
-        for i, z in enumerate(boundaries):
-            cands = [f for f in plane_faces
-                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
-                     and abs(f["point_mm"][2] - z) < 1e-6]
-            if not cands:
-                continue
-            face = max(cands, key=lambda f: f["area_mm2"])
-            features.append({
-                "name": f"shaft.face{i}",
-                "kind": "plane",
-                "normal": face["normal"],
-                "point_mm": face["point_mm"],
-                "area_mm2": face["area_mm2"],
-            })
+        # 段円筒を先に特定し、段境界面は公称境界ではなく実測した
+        # 段の z 範囲の境界で探す（段長さが宣言公差内でずれた
+        # 既存STEPでも面の識別を失わないため。合否は judge が見る）。
         used_cyls = set()
+        step_cyls = []
         for st in steps:
             match = None
+            match_idx = None
             best = None
             for idx, c in enumerate(outer_cyls):
                 if idx in used_cyls:
@@ -610,6 +600,28 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups,
             if match is not None:
                 used_cyls.add(match_idx)
                 features.append(axis_feature(f"shaft:{st['id']}", match))
+            step_cyls.append(match)
+        nominal_boundaries = [steps[0]["z_min_mm"]] + \
+            [st["z_max_mm"] for st in steps]
+        for i, nominal_z in enumerate(nominal_boundaries):
+            z = nominal_z
+            if i == 0 and step_cyls and step_cyls[0] is not None:
+                z = step_cyls[0]["z_min_mm"]
+            elif i > 0 and step_cyls[i - 1] is not None:
+                z = step_cyls[i - 1]["z_max_mm"]
+            cands = [f for f in plane_faces
+                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
+                     and abs(f["point_mm"][2] - z) < 1e-6]
+            if not cands:
+                continue
+            face = max(cands, key=lambda f: f["area_mm2"])
+            features.append({
+                "name": f"shaft.face{i}",
+                "kind": "plane",
+                "normal": face["normal"],
+                "point_mm": face["point_mm"],
+                "area_mm2": face["area_mm2"],
+            })
     holes_list = list(measured_holes.values())
     used_holes = set()
     for group in hole_groups:
@@ -784,17 +796,13 @@ def _named_face_map(part, part_type, hole_groups, steps=None):
         result["flange.outer"] = [
             max(outer_cyls, key=lambda c: c["radius_mm"])["face"]]
     if part_type == "stepped_shaft" and steps:
-        boundaries = [steps[0]["z_min_mm"]] + [st["z_max_mm"] for st in steps]
-        for i, z in enumerate(boundaries):
-            cands = [f for f in plane_faces
-                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
-                     and abs(f["point_mm"][2] - z) < 1e-6]
-            if cands:
-                result[f"shaft.face{i}"] = [
-                    max(cands, key=lambda f: f["area_mm2"])["face"]]
+        # 段円筒を先に特定し、段境界面は実測境界で探す
+        # （_named_features と同じ理由）。
         used_outer = set()
+        step_cyls = []
         for st in steps:
             match = None
+            match_idx = None
             best = None
             for idx, c in enumerate(outer_cyls):
                 if idx in used_outer:
@@ -811,6 +819,21 @@ def _named_face_map(part, part_type, hole_groups, steps=None):
             if match is not None:
                 used_outer.add(match_idx)
                 result[f"shaft:{st['id']}"] = [match["face"]]
+            step_cyls.append(match)
+        nominal_boundaries = [steps[0]["z_min_mm"]] + \
+            [st["z_max_mm"] for st in steps]
+        for i, nominal_z in enumerate(nominal_boundaries):
+            z = nominal_z
+            if i == 0 and step_cyls and step_cyls[0] is not None:
+                z = step_cyls[0]["z_min_mm"]
+            elif i > 0 and step_cyls[i - 1] is not None:
+                z = step_cyls[i - 1]["z_max_mm"]
+            cands = [f for f in plane_faces
+                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
+                     and abs(f["point_mm"][2] - z) < 1e-6]
+            if cands:
+                result[f"shaft.face{i}"] = [
+                    max(cands, key=lambda f: f["area_mm2"])["face"]]
     return result
 
 
