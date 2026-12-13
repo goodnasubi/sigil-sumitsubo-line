@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 RUN_KEY = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 TEST_FILE = re.compile(r"^test_\w+\.py$")
-OPERATORS = ";&|()<>"
+OPERATORS = ";&|()"
 
 
 def actual_tests(root):
@@ -122,7 +122,7 @@ def commands(script):
     script = re.sub(r"\\\n", "", script)
     words, word, in_word, quote = [], [], False, None
     pending = []  # 終端待ちの here-document: (終端語, <<- か)
-    expect = None  # ``<<`` の直後: 次の語が終端語（値は <<- か）
+    expect = None  # ``<<`` の直後: 次の語が終端語（値は <<- か）。リダイレクトの直後は "redirect"
     index = 0
     size = len(script)
 
@@ -132,7 +132,9 @@ def commands(script):
             return
         text = "".join(word)
         word, in_word = [], False
-        if expect is not None:
+        if expect == "redirect":
+            expect = None  # リダイレクトの対象。コマンドの語ではない
+        elif expect is not None:
             pending.append((text, expect))
             expect = None
         else:
@@ -186,16 +188,24 @@ def commands(script):
             while index < size and script[index] != "\n":
                 index += 1
         elif char == "<" and script.startswith("<<<", index - 1):
-            # here-string（``<<<``）は here-document ではない。3文字まとめて演算子として消費する。
+            # here-string（``<<<``）は here-document ではない。リダイレクトとして対象の語を除く。
             end_word()
-            end_command()
             index += 2
+            expect = "redirect"
         elif char == "<" and script.startswith("<", index):
             end_word()
             index += 1
             dash = script.startswith("-", index)
             index += dash
             expect = dash
+        elif char in "<>" or (char == "&" and script.startswith(">", index)):
+            # リダイレクトはコマンドを区切らない。直前の fd 番号（``2>``）と対象の語は実行語から除く。
+            if in_word and "".join(word).isdigit():
+                word, in_word = [], False
+            end_word()
+            while index < size and script[index] in "<>&|":
+                index += 1
+            expect = "redirect"
         elif char in OPERATORS:
             end_word()
             end_command()

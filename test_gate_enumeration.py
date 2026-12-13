@@ -226,6 +226,21 @@ class GateEnumeration(unittest.TestCase):
             "      - run: |\n          cat <<-EOF\n          \tEOF\n          python3 test_a.py\n")
         self.assertEqual(self.run_check().returncode, 0)
 
+    def test_redirection_does_not_split_command(self):
+        # リダイレクトの対象は実行語ではない: ``echo > python3 test_a.py`` は試験を実行しない。
+        self.write_runs(["test_a.py"], "      - run: echo > python3 test_a.py\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        # 実行する正しい形（リダイレクトが途中に入る）は数える。
+        for line in ("python3 > /dev/null test_a.py", "python3 test_a.py > out.log 2>&1",
+                     "python3 test_a.py 2>/dev/null", "python3 test_a.py &> out.log",
+                     "python3 test_a.py < /dev/null"):
+            with self.subTest(line=line):
+                self.write_runs(["test_a.py"], f"      - run: {line}\n")
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])
