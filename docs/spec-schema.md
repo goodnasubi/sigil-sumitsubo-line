@@ -12,7 +12,7 @@
 
 | 項目 | 必須／任意 | 単位・型 | 内容 |
 |---|---|---|---|
-| `part_type` | 必須 | 列挙 | 部品型判別子（段5a、ADR 0006 決定1）。`l_bracket`（板金L字ブラケット）／`flat_panel`（平板パネル、曲げなし）。明示必須で、未指定を推測で補わない。未知型・型と工法の不一致・型の必須寸法id欠落は段1で理由付きで弾く |
+| `part_type` | 必須 | 列挙 | 部品型判別子（段5a・5f、ADR 0006 決定1）。`l_bracket`（板金L字ブラケット）／`flat_panel`（平板パネル、曲げなし）／`round_flange`（円形フランジ、切削、円周穴配置）／`stepped_shaft`（段付きシャフト、切削）。明示必須で、未指定を推測で補わない。未知型・型と工法の不一致・型の必須寸法id欠落は段1で理由付きで弾く |
 | `name` | 必須 | 文字列 | 部品名 |
 | `version` | 必須 | 文字列 | 仕様の版。仕様を変えたら版も変える |
 | `coordinate_system` | 必須 | 文字列＋軸の定義 | 原点・基準面・軸方向。寸法と穴位置はすべてこの座標系で表す。原点の置き方は任意項目 `origin_convention`（`corner`／`center`／`other`）で明示できる（§4） |
@@ -25,7 +25,8 @@
 | `volume_max` | 任意 | cm³ | 体積の上限。未指定なら体積の上限照合は未検証（体積の測定値自体は質量算出に使う） |
 | `envelope` | 必須 | mm（3軸） | 外形が収まる上限の箱 |
 | `dimensions` | 必須 | mm ±公差 の一覧 | 主要寸法（長さ、幅、高さ、曲げ位置等）。各項目に id を付ける |
-| `holes` | 任意 | 一覧 | 穴ごとに、中心位置（座標系基準）、穴径とその公差、位置公差、端部距離の下限 |
+| `holes` | 任意 | 一覧 | 穴ごとに、中心位置（座標系基準）、穴径とその公差、位置公差、端部距離の下限。追加キー `bolt_circle_diameter_mm`（PCD、`round_flange` の `bolt_holes` のみ）と `fit`（ISO 286はめあい記号、段5f）を持てる |
+| `steps` | `stepped_shaft` では必須 | 一覧 | 段宣言（段5f）。段ごとに `{id, diameter_mm: {nominal, fit, upper_deviation_mm, lower_deviation_mm}, length_mm: {nominal, tol_plus, tol_minus}}`。2段以上、長さ合計は `overall_length` と一致必須 |
 | `clearance.keepout_ref` | 任意 | 文字列 | 隣接部品の名前（参照名） |
 | `clearance.keepout_box_mm` | 任意 | mm（min/max の3軸） | 隣接部品の占有領域（軸平行の箱）。干渉してはならない。未宣言なら干渉検査は未検証（ADR 0004 決定1） |
 | `clearance.min_gap_mm` | keepout 指定時は必須 | mm | 最小すきま |
@@ -64,6 +65,10 @@
   0以下になる宣言を矛盾として弾きます。位置座標にはこの制約を
   適用しません（原点近くでは位置公差が座標値より大きくてよいため）。
 - 幾何公差は `datums`／`geometric_tolerances` で表します（段5d、§4）。公差値は正の大きさ（mm）で、位置度・同軸度は直径公差域（`zone: diameter`）を明示します。
+- はめあい偏差（段5f）は符号付きで表します。段径の上限／下限偏差は
+  両方負（例 `g6`）にもなり得るため、非負の `tol_plus`／`tol_minus`
+  では表さず、`upper_deviation_mm`／`lower_deviation_mm` に符号付きで
+  書きます。生成径は偏差帯の中点です。
 - 寸法公差の `tol_minus` は非負の大きさです。AP242 PMIへは非負で渡し、STEPテキストの `TOLERANCE_VALUE` の `lower_bound` が `-tol_minus` になることを別経路で照合します（段5e、§4）。
 
 ## 3. 宣言例（板金ブラケット、構文は未決定のイメージ）
@@ -202,12 +207,13 @@ part mounting_bracket {
   近似の妥当性そのものは未検証であり、検査は宣言と近似式どおりに
   書き出され読み戻せることまでを確かめます。
 
-段5aの部品型（ADR 0006 決定1・決定8の5a行）:
+段5a・5fの部品型（ADR 0006 決定1・決定8の5a／5f行）:
 
 - 共通項目は `part_type`、`name`、`version`、`units`、`coordinate_system`、
   `material`、`envelope_mm`、`mass_max_g`、`volume_max_cm3`、`clearance`、
-  `manufacturing`、`effects`、`holes`（任意）、`datums`／
-  `geometric_tolerances`（任意、段5d）です。寸法は従来どおり
+  `manufacturing`、`effects`、`holes`（任意）、`steps`
+  （`stepped_shaft` のみ）、`datums`／
+  `geometric_tolerances`（任意、段5d）、`pmi`（任意、段5e）です。寸法は従来どおり
   `dimensions` 配列に `id` で持ちます。
 - 型別項目は必須寸法id集合と許される工法・規則です。
   `l_bracket` は `sheet_metal` で必須id `flange_length`／`flange_width`／
@@ -215,6 +221,13 @@ part mounting_bracket {
   必須id `length`／`width`、板厚は `material.thickness_mm` が z 方向の
   外形です。`flat_panel` へ曲げ半径規則や `flange_min_mm` を宣言すると
   型矛盾として段1で弾きます。
+  `round_flange`（取付座）は `machining` で必須id `outer_diameter`／
+  `flange_thickness`／`bore_diameter` と必須穴グループ `bore`（中央穴）／
+  `bolt_holes`（円周穴）。`stepped_shaft`（ローラ軸・ピン）は
+  `machining` で必須id `overall_length` と `steps` 2段以上です。
+  切削型へ `material.thickness_mm`・曲げ規則・`flange_min_mm`・
+  `material.k_factor`・DXF書き出しを宣言すると型矛盾として段1で弾きます。
+  シャフトへ `holes`、シャフト以外へ `steps` の宣言も型矛盾です。
 - `part_type` は明示必須です（ADR 0006 未決定事項2の決定、2026-12-13）。
   既存の L字ブラケット仕様には `part_type: "l_bracket"` を明記します。
   未指定の仕様は段1で理由付き不合格になります。
@@ -257,6 +270,87 @@ part mounting_bracket {
   カタログ密度とKで質量・DXFを計算）、未宣言読み取りの壊した例は
   `examples/invalid_material_catalog_undeclared.json` です。
 
+
+段5fの切削型・円周穴配置・はめあい（ADR 0006 決定1・5・7・8の5f行）:
+
+- 座標規約は板金型と統一します。軸は z 方向、原点は外形箱の角
+  （`origin_convention: corner`、`axes` は x=length／y=width／z=height）、
+  中心は（最大径/2、最大径/2）、z=0が底面・端面、`envelope_mm` は
+  外形箱上限です。外形照合はフランジが x/y=外径公差・z=厚さ公差、
+  シャフトが x/y=最大段の偏差帯・z=全体長さ公差です。体積・質量上限は
+  従来どおり読み戻し測定で照合します。
+- `round_flange`: `bore` は中心に1つで、径が `bore_diameter` 寸法と
+  一致必須です。`bolt_holes` は `bolt_circle_diameter_mm`
+  （`{nominal, tol_plus, tol_minus}`、PCD）の宣言が必須で、3つ以上の
+  中心がフランジ中心からPCD/2の距離にあり、等間隔（重心が中心に一致し、
+  最近傍弦長と角度間隔がそろう）でなければ段1で弾きます。PCD最大値＋穴径最大値が
+  外径を超える場合と、中央穴と重なる場合も弾きます。判定器は測定中心の
+  PCD・重心・弦長を `bolt_circle`（`scope=stage2`、必須）で照合します。
+  穴グループの追加キー `fit`（例 `"H7"`）を宣言した場合は、径公差が
+  ISO 286偏差帯と一致しなければ弾きます。
+- `stepped_shaft`: `steps` の各段は `{id, diameter_mm: {nominal, fit,
+  upper_deviation_mm, lower_deviation_mm}, length_mm: {nominal, tol_plus,
+  tol_minus}}` です。idは一意、段は2〜9段、長さ合計は `overall_length`
+  の基本寸法と一致必須です。偏差は符号付きで、はめあい記号から計算した
+  ISO 286偏差と一致しなければ弾きます。生成径は偏差帯の中点です。
+  判定器は段ごとの測定径（偏差帯内）・段長さ・開始位置（z）・軸中心を
+  `shaft_steps`、記号と偏差の一致を `iso286_fit`（いずれも
+  `scope=stage2`、必須）で照合します。`wall_min_mm` は最小段径、
+  フランジではフランジ厚さで照合します。シャフトの板厚チェックは
+  対象外として任意の未検証で明示します。
+- ISO 286の対応範囲は、穴 `H7`、軸 `f7`／`g6`／`h6`／`h7`／`k6`／
+  `m6`／`n6`／`p6`、基本寸法120mm以下（寸法範囲は下限超〜上限以下）
+  です。範囲外の記号・寸法は未検証として受け付けず、理由付きで弾きます。
+  偏差（µm、上限／下限）は次の表のとおりです。
+
+  | 基本寸法mm | H7 | f7 | g6 | h6 | h7 | k6 | m6 | n6 | p6 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | ≤3 | +10/0 | -6/-16 | -2/-8 | 0/-6 | 0/-10 | +6/0 | +8/+2 | +10/+4 | +12/+6 |
+  | 3–6 | +12/0 | -10/-22 | -4/-12 | 0/-8 | 0/-12 | +9/+1 | +12/+4 | +16/+8 | +20/+12 |
+  | 6–10 | +15/0 | -13/-28 | -5/-14 | 0/-9 | 0/-15 | +10/+1 | +15/+6 | +19/+10 | +24/+15 |
+  | 10–18 | +18/0 | -16/-34 | -6/-17 | 0/-11 | 0/-18 | +12/+1 | +18/+7 | +23/+12 | +29/+18 |
+  | 18–30 | +21/0 | -20/-41 | -7/-20 | 0/-13 | 0/-21 | +15/+2 | +21/+8 | +28/+15 | +35/+22 |
+  | 30–50 | +25/0 | -25/-50 | -9/-25 | 0/-16 | 0/-25 | +18/+2 | +25/+9 | +33/+17 | +42/+26 |
+  | 50–80 | +30/0 | -30/-60 | -10/-29 | 0/-19 | 0/-30 | +21/+2 | +30/+11 | +39/+20 | +51/+32 |
+  | 80–120 | +35/0 | -36/-71 | -12/-34 | 0/-22 | 0/-35 | +25/+3 | +35/+13 | +45/+23 | +59/+37 |
+
+  出典（2026-12-13にWebで確認した公知の表。複数表で値の一致を確認。
+  規格原文そのものは未確認であり、その範囲は未検証です）:
+  https://camp-manufacturing.com/shaft-tolerance-chart/
+  （IS 919 (Part 2):1993 が ISO 286-2:1988 と同一である旨と表を明記）、
+  https://mlc.org.uk/guides/iso-tolerance-fits-chart 、
+  https://www.baouch.fr/en/blog/ajustements-iso-286-tableau-h7-g6/
+  （ISO 286-2の表の値である旨）。IT等級値の裏付け:
+  https://ertas.engineering/en/resources/iso-286-fits-it-grades
+  （ISO 286-1:2010 Table 1）。
+- 名前つき形状要素は、フランジが平面 `flange.bottom`／`flange.top` と
+  軸要素 `flange.outer`（外周円筒）・`hole:bore`・`hole:bolt_holes`、
+  シャフトが平面 `shaft.face0`〜`shaft.faceN`（段境界の端面・肩面、
+  N=段数）と軸要素 `shaft:<段id>` です。軸要素は穴と同じ種類として
+  位置度・同軸度の付着先と同軸度のデータムにでき、直角度のデータムは
+  平面だけでなく軸も許します（公称関係は面法線と軸方向の平行、または
+  軸どうしの直角まで検査）。
+- PMI付着対応（段5eの仕組み）: フランジは `outer_diameter`
+  （直径寸法→`flange.outer`）、`flange_thickness`（線形距離→
+  `flange.bottom`–`flange.top`）、`bore_diameter`（直径寸法→
+  `hole:bore`。穴径PMIと同じ項目がもう1件書かれ、2件とも照合します）。
+  シャフトは `overall_length`（線形距離→`shaft.face0`–`shaft.faceN`）と
+  段ごとの段径（直径寸法→`shaft:<段id>`、`pmi_step_diameter:<段id>`）・
+  段長さ（線形距離→段境界面の対、`pmi_step_length:<段id>`）です。
+  段径PMIは、負の上限許容差をOCCTへ渡すと読み戻し値が壊れる実測のため、
+  偏差帯の中点を値、帯の半幅を上下許容差とする限界値等価形で書きます
+  （許容限界は基本寸法＋下限偏差〜＋上限偏差と同じ。偏差帯そのものは
+  仕様JSONが正本です）。参照されていないデータムは書き出しても
+  読み戻しに現れない実測があるため、データムは幾何公差から参照される
+  宣言だけが往復します（未参照データムの往復は未検証）。
+- 正常例は `examples/round_flange.json`（外径80・厚さ10・中央穴φ20 H7・
+  ボルト穴φ6×4・PCD60、位置度とPMI宣言つき）、
+  `examples/stepped_shaft.json`（全体長さ70、段はφ20 g6／φ30 h6／
+  φ20 g6、同軸度・端面直角度とPMI宣言つき）、アセンブリ正常例は
+  `examples/flange_shaft_assembly.json`（シャフトの段1が中央穴内、
+  つば下面がフランジ上面に接触。接触許可対の明示宣言で段5c干渉検査を
+  通ります）です。
+
 段5dの幾何公差（ADR 0006 決定5・決定8の5d行）:
 
 - `datums` は `[{"id": "A", "feature": "base.bottom"}]`、`geometric_tolerances`
@@ -268,17 +362,21 @@ part mounting_bracket {
   指します。平面要素は `l_bracket` が `base.bottom`／`base.top`／
   `base.front`／`wall.outer`／`wall.inner`／`wall.top`／`end.x0`／
   `end.x1`、`flat_panel` が `panel.bottom`／`panel.top`／
-  `panel.edge_x0`／`panel.edge_x1`／`panel.edge_y0`／`panel.edge_y1`
-  で、穴は `hole:<穴id>` です。
+  `panel.edge_x0`／`panel.edge_x1`／`panel.edge_y0`／`panel.edge_y1`、
+  `round_flange` が `flange.bottom`／`flange.top`、
+  `stepped_shaft` が `shaft.face0`〜`shaft.faceN` で、穴は
+  `hole:<穴id>`、軸要素は `flange.outer` と `shaft:<段id>` です
+  （段5f節も参照）。
 - 種類は ISO 1101 の記号に対応する列挙で、実装範囲は平面度
   （`flatness`、⏥）・平行度（`parallelism`、∥）・直角度
   （`perpendicularity`、⊥）・位置度（`position`、⌖）・同軸度
   （`coaxiality`、◎）の5種です。それ以外の種類は未対応として段1で
   理由付きで弾きます。平面度にはデータムを宣言できません。平行度・
   直角度・同軸度にはデータムがちょうど1つ、位置度には1〜3つ必要です。
-  平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴、直角度の
-  付着先は平面または穴です。平行度・直角度・位置度のデータムは平面、
-  同軸度のデータムは穴です。位置度・同軸度は直径公差域
+  平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴・軸要素、
+  直角度の付着先は平面または穴・軸要素です。平行度・位置度のデータムは
+  平面、直角度のデータムは平面または軸要素、同軸度のデータムは
+  穴・軸要素です。位置度・同軸度は直径公差域
   （`zone: diameter`）の明示が必須で、他の種類には `zone` を宣言
   できません。`value_mm` は正でなければならず、id の重複、同じ種類・
   同じ付着先の重複、存在しない形状要素、未定義データム、データムが
@@ -292,9 +390,10 @@ part mounting_bracket {
   （結果JSONの `named_features`）、判定器が宣言ごとに
   `geometric_tolerance:<id>`（`scope=stage5d`、必須）で付着先・
   データムの種類適合と公称幾何関係（平行度の面が平行、直角度の面・
-  穴軸がデータム面と直角、位置度の穴軸が第一データム面と直角で
+  穴軸がデータム面と直角、直角度の面法線がデータム軸と平行、位置度の
+  穴軸が第一データム面と直角で
   データム面どうしが直角かつ中心ずれが直径公差域の半径以内、同軸度の
-  穴軸が公称で同軸）を照合します。不合格なら総合判定も `fail` です。
+  軸が公称で同軸）を照合します。不合格なら総合判定も `fail` です。
   宣言の写し（`datums`／`geometric_tolerances`）も結果JSONに含め、
   段5eのPMI照合へ接続します。未宣言の場合は `stage5d` が
   `unverified` で、幾何公差の検査は任意（`scope=optional`）の未検証と
@@ -328,7 +427,8 @@ part mounting_bracket {
   `base.bottom`–`wall.top`、板厚: `base.bottom`–`base.top`。
   `flat_panel` が `length`: `panel.edge_x0`–`panel.edge_x1`、
   `width`: `panel.edge_y0`–`panel.edge_y1`、板厚:
-  `panel.bottom`–`panel.top`）、穴径（穴グループごとに各中心の
+  `panel.bottom`–`panel.top`。切削型の付着対応と段径PMIの限界値等価形は
+  段5f節）、穴径（穴グループごとに各中心の
   円筒面へ直径寸法1件）、幾何公差5種（付着先が平面なら1件、
   穴グループなら穴ごとに1件。位置度・同軸度は直径公差域、
   データム参照は宣言順）、データム（平面は1件、穴グループは全穴面を
@@ -358,7 +458,8 @@ part mounting_bracket {
   任意の未検証チェックで明示します。アセンブリのAP242往復と
   アセンブリ内部品へのPMIも未検証です（アセンブリ結果の
   `stage5e` は `unverified`）。
-- 正常例は `examples/mounting_bracket_pmi.json`、壊した例は
+- 正常例は `examples/mounting_bracket_pmi.json`、
+  `examples/round_flange.json`、`examples/stepped_shaft.json`、壊した例は
   `examples/invalid_pmi_unknown_key.json`（未知キー）と
   `examples/invalid_pmi_no_step.json`（step書き出し宣言なし）です。
 

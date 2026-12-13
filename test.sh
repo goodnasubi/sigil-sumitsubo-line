@@ -49,6 +49,18 @@ echo "$out" | grep -q '"id":"pmi","status":"pass"'
 echo "$out" | grep -q '"pmi":{}'
 echo "ok: mounting_bracket_pmi (AP242 PMI declaration)"
 
+# 切削型の正常系（段5f）: round_flange / stepped_shaft とも stage1 pass
+out=$("$checker" examples/round_flange.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"part_type":"round_flange"'
+echo "$out" | grep -q '"id":"holes","status":"pass"'
+echo "ok: round_flange (machining flange)"
+out=$("$checker" examples/stepped_shaft.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"part_type":"stepped_shaft"'
+echo "$out" | grep -q '"id":"shaft_steps","status":"pass"'
+echo "ok: stepped_shaft (machining shaft)"
+
 # 材料カタログ参照（段5b）: --materials で解決し material_catalog/k_factor pass
 out=$("$checker" examples/mounting_bracket_catalog.json --materials materials/catalog.json)
 echo "$out" | grep -q '"stage1":"pass"'

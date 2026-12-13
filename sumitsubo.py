@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Sumitsubo 段2・段3・段5b・段5c・段5d・段5e 駆動 CLI（薄い駆動部）。
+"""Sumitsubo 段2・段3・段5b・段5c・段5d・段5e・段5f 駆動 CLI（薄い駆動部）。
 
-仕様 JSON（part_type: l_bracket / flat_panel）から板金部品を生成し、STEP/STL/DXF を宣言フォルダへ
+仕様 JSON（part_type: l_bracket / flat_panel / round_flange /
+stepped_shaft）から部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
 照合した最終 JSON を標準出力へ出す。終了コードは不合格時1、それ以外0
 （stage2/stage3 pass かつ overall/conformance が unverified の場合は0）。
@@ -132,18 +133,34 @@ def dim_nominal(spec, dim_id):
 PART_TYPES = {
     "l_bracket": ("flange_length", "flange_width", "height"),
     "flat_panel": ("length", "width"),
+    "round_flange": ("outer_diameter", "flange_thickness", "bore_diameter"),
+    "stepped_shaft": ("overall_length",),
+}
+PART_PROCESSES = {
+    "l_bracket": "sheet_metal",
+    "flat_panel": "sheet_metal",
+    "round_flange": "machining",
+    "stepped_shaft": "machining",
 }
 
 
 def supported_shape_problems(spec):
-    """対応形状（板金 l_bracket / flat_panel、角原点）かどうかを確かめる。"""
+    """対応形状（板金2型・切削2型、外形箱の角原点）かどうかを確かめる。
+
+    切削型（段5f）は軸を z 方向とし、原点は外形箱の角（中心は
+    最大径/2, 最大径/2、z=0 が底面・端面）とする。
+    """
     problems = []
     part_type = spec.get("part_type")
     if part_type not in PART_TYPES:
         problems.append(f"part_type が未指定か未知の部品型: {part_type!r}"
-                        "（明示必須。l_bracket / flat_panel）")
-    if spec.get("manufacturing", {}).get("process") != "sheet_metal":
-        problems.append("manufacturing.process が sheet_metal でない（対応外）")
+                        "（明示必須。l_bracket / flat_panel / "
+                        "round_flange / stepped_shaft）")
+    process = spec.get("manufacturing", {}).get("process")
+    if part_type in PART_PROCESSES and process != PART_PROCESSES[part_type]:
+        problems.append(
+            f"part_type {part_type} の工法は {PART_PROCESSES[part_type]}"
+            f" でなければならない: {process!r}（対応外）")
     coord = spec.get("coordinate_system", {})
     convention = coord.get("origin_convention")
     origin = coord.get("origin", "")
@@ -157,9 +174,24 @@ def supported_shape_problems(spec):
     for dim_id in PART_TYPES.get(part_type, ()):
         if dim_nominal(spec, dim_id) is None:
             problems.append(f"part_type {part_type} の必須寸法id {dim_id} が宣言に無い（対応外）")
-    thickness = spec.get("material", {}).get("thickness_mm", {}).get("nominal")
-    if thickness is None:
-        problems.append("material.thickness_mm.nominal が宣言に無い（対応外）")
+    if part_type in ("l_bracket", "flat_panel"):
+        thickness = spec.get("material", {}).get("thickness_mm", {}).get("nominal")
+        if thickness is None:
+            problems.append("material.thickness_mm.nominal が宣言に無い（対応外）")
+    if part_type in ("round_flange", "stepped_shaft"):
+        writes = spec.get("effects", {}).get("writes", []) or []
+        if any(isinstance(w, dict) and w.get("format") == "dxf" for w in writes):
+            problems.append("切削型に dxf（板金展開輪郭）は宣言できない（対応外）")
+    if part_type == "round_flange":
+        hole_ids = [h.get("id") for h in spec.get("holes", []) or []
+                    if isinstance(h, dict)]
+        for gid in ("bore", "bolt_holes"):
+            if gid not in hole_ids:
+                problems.append(f"round_flange の必須穴グループ {gid} が宣言に無い（対応外）")
+    if part_type == "stepped_shaft":
+        steps = spec.get("steps")
+        if not isinstance(steps, list) or len(steps) < 2:
+            problems.append("stepped_shaft の steps（2段以上）が宣言に無い（対応外）")
     return problems
 
 
@@ -179,25 +211,57 @@ def generation_params(spec, resolved_catalog=None):
     rules = spec.get("manufacturing", {}).get("rules", {}) or {}
     part_type = spec.get("part_type")
     # 生成半径は宣言下限の最大値。関係制約だけの宣言でも板厚分を付ける。
-    # flat_panel は曲げなしのため常に0。
+    # flat_panel と切削型は曲げなしのため常に0。
     bend_radius = 0
     if part_type == "l_bracket":
         bend_radius = rules.get("bend_radius_min_mm") or 0
         if rules.get("bend_radius_min_vs_thickness"):
             bend_radius = max(bend_radius,
                               spec["material"]["thickness_mm"]["nominal"])
+    steps = []
     if part_type == "flat_panel":
         length_mm = dim_nominal(spec, "length")
         width_mm = dim_nominal(spec, "width")
         height_mm = None
+        thickness_mm = spec["material"]["thickness_mm"]["nominal"]
+    elif part_type == "round_flange":
+        # 軸は z、中心は (outer_diameter/2, outer_diameter/2)。
+        length_mm = width_mm = dim_nominal(spec, "outer_diameter")
+        height_mm = thickness_mm = dim_nominal(spec, "flange_thickness")
+    elif part_type == "stepped_shaft":
+        # 軸は z、中心は (最大段径/2, 最大段径/2)。段径ははめあい
+        # 偏差帯の中点で生成する（基本寸法そのものは帯の外にあり得る）。
+        z = 0.0
+        max_dia = 0.0
+        for st in spec.get("steps", []) or []:
+            dia = st.get("diameter_mm", {}) or {}
+            length = st.get("length_mm", {}) or {}
+            nominal = dia.get("nominal")
+            upper = dia.get("upper_deviation_mm")
+            lower = dia.get("lower_deviation_mm")
+            generated_dia = nominal + (upper + lower) / 2.0
+            steps.append({
+                "id": st.get("id"),
+                "diameter_mm": generated_dia,
+                "nominal_mm": nominal,
+                "length_mm": length.get("nominal"),
+                "z_min_mm": z,
+                "z_max_mm": z + length.get("nominal"),
+            })
+            z += length.get("nominal")
+            max_dia = max(max_dia, nominal)
+        length_mm = width_mm = max_dia
+        height_mm = dim_nominal(spec, "overall_length")
+        thickness_mm = height_mm
     else:
         length_mm = dim_nominal(spec, "flange_length")
         width_mm = dim_nominal(spec, "flange_width")
         height_mm = dim_nominal(spec, "height")
+        thickness_mm = spec["material"]["thickness_mm"]["nominal"]
     # K係数: カタログ参照仕様は解決済みの場合にだけカタログ値を使い、
     # 解決できていなければ null（DXFを書かない）。非参照仕様は従来近似0.5。
-    # flat_panel は曲げなしのため null。
-    if part_type == "flat_panel":
+    # flat_panel と切削型は曲げなしのため null。
+    if part_type in ("flat_panel", "round_flange", "stepped_shaft"):
         k_factor = None
     elif catalog_ref(spec) is not None:
         if resolved_catalog and resolved_catalog.get("k_status") == "resolved":
@@ -216,13 +280,14 @@ def generation_params(spec, resolved_catalog=None):
         "length_mm": length_mm,
         "width_mm": width_mm,
         "height_mm": height_mm,
-        "thickness_mm": spec["material"]["thickness_mm"]["nominal"],
+        "thickness_mm": thickness_mm,
         "bend_radius_mm": bend_radius,
         "k_factor": k_factor,
         "density_g_cm3": density,
         "material_catalog": ({"id": ref.get("id"), "version": ref.get("version")}
                              if ref else None),
         "holes": holes,
+        "steps": steps,
         "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }
     # 段5e: pmi 宣言がある場合だけ、宣言の写しをワーカーへ渡す。
@@ -231,8 +296,10 @@ def generation_params(spec, resolved_catalog=None):
     if isinstance(pmi_decl, dict):
         params["pmi"] = {
             "dimensions": spec.get("dimensions", []) or [],
-            "thickness": spec.get("material", {}).get("thickness_mm"),
+            "thickness": (spec.get("material", {}).get("thickness_mm")
+                          if part_type in ("l_bracket", "flat_panel") else None),
             "holes": spec.get("holes", []) or [],
+            "steps": spec.get("steps", []) or [],
             "datums": spec.get("datums", []) or [],
             "geometric_tolerances":
                 spec.get("geometric_tolerances", []) or [],
@@ -640,9 +707,12 @@ def main(argv=None):
             # 名前つき形状要素の特定（段5d）には部品型と穴グループが要る。
             if spec.get("part_type"):
                 worker_argv += ["--part-type", spec["part_type"]]
-            hole_groups = generation_params(spec, resolved_catalog)["holes"]
+            gen_params = generation_params(spec, resolved_catalog)
+            hole_groups = gen_params["holes"]
             if hole_groups:
                 worker_argv += ["--holes", json.dumps(hole_groups)]
+            if gen_params.get("steps"):
+                worker_argv += ["--steps", json.dumps(gen_params["steps"])]
         else:
             request = {"params": generation_params(spec, resolved_catalog), "outputs": outputs}
             request_path = Path(workdir) / "request.json"

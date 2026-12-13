@@ -1,0 +1,124 @@
+{
+  "schema": "sumitsubo-assembly-v1",
+  "name": "flange_shaft",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "angle": "deg"
+  },
+  "parts": [
+    {
+      "instance": "flange",
+      "spec": {
+        "path": "round_flange.json",
+        "name": "round_flange",
+        "version": "0.1.0",
+        "sha256": "258420618161d7abf0a0a1150b053023ce99cb23f4f0e4dd645370e9bf18e4e2"
+      },
+      "placement": {
+        "translation_mm": [
+          0,
+          0,
+          0
+        ],
+        "rotation": {
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "angle_deg": 0
+        }
+      }
+    },
+    {
+      "instance": "shaft",
+      "spec": {
+        "path": "stepped_shaft.json",
+        "name": "stepped_shaft",
+        "version": "0.1.0",
+        "sha256": "77b764027673c59566e63e6d9838b3ba0a73a2c8ff5cbd203a665615d6cd3d50"
+      },
+      "placement": {
+        "translation_mm": [
+          25,
+          25,
+          -15
+        ],
+        "rotation": {
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "angle_deg": 0
+        }
+      }
+    }
+  ],
+  "interference": {
+    "min_gap_mm": 1.0,
+    "contact_allowed": [
+      {
+        "pair": [
+          "flange",
+          "shaft"
+        ],
+        "min_contact_area_mm2": 300,
+        "contact_normal": [
+          0,
+          0,
+          1
+        ],
+        "contact_normal_tol_deg": 1
+      }
+    ]
+  },
+  "constraints": [
+    {
+      "id": "collar_on_flange",
+      "kind": "face_contact",
+      "a": "flange",
+      "b": "shaft",
+      "tol_mm": 0.01
+    },
+    {
+      "id": "bore_shaft_coaxial",
+      "kind": "coaxial",
+      "a": {
+        "instance": "flange",
+        "center_mm": [
+          40,
+          40
+        ]
+      },
+      "b": {
+        "instance": "shaft",
+        "center_mm": [
+          15,
+          15
+        ]
+      },
+      "tol_mm": 0.01,
+      "tol_deg": 0.1
+    }
+  ],
+  "effects": {
+    "reads": [
+      "spec",
+      "parts"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  }
+}

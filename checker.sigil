@@ -19,6 +19,12 @@ module checker
 // 種類適合、データム定義、公差値、位置度と holes[].position_tol_mm の
 // 等価（value_mm = 2×position_tol_mm、未決定事項6の決定）を段1で弾く。
 // 公称幾何関係の矛盾と現物公差の扱いは judge.sigil（段5d）が担う。
+// 段5f: round_flange（取付座、切削、円周穴配置）と stepped_shaft
+// （ローラ軸・ピン、切削、段付き）の部品型。軸は z 方向、原点は
+// 外形箱の角（中心は最大径/2, 最大径/2）。はめあいは ISO 286 記号
+// （対応範囲は H7/f7/g6/h6/h7/k6/m6/n6/p6、基本寸法 120mm 以下）から
+// 偏差を計算して宣言と照合する。表の出典と未検証範囲は
+// docs/spec-schema.md に明記する。
 // 段5e: pmi 宣言（任意項目）がある仕様だけ AP242 意味的PMIを書き出し、
 // 読み戻して judge.sigil が項目ごとに照合する（ADR 0006 決定7・
 // 未決定事項3の決定。宣言の無い仕様とアセンブリは AP214 のまま）。
@@ -169,6 +175,245 @@ fn fabs(v: Float) -> Float
   return v;
 }
 
+fn fsqrt(v: Float) -> Float
+  intent "平方根（Newton法）"
+  requires none
+  ensures none
+  effects none
+{
+  if v <= 0.0 {
+    return 0.0;
+  }
+  let mut x = v;
+  if x < 1.0 {
+    x = 1.0;
+  }
+  let mut i = 0;
+  while i < 60 {
+    x = (x + v / x) / 2.0;
+    i = i + 1;
+  }
+  return x;
+}
+
+fn iso286_upper_um(nominal: Float, fit: String) -> Float
+  intent "ISO 286はめあい記号の上限偏差（µm）。対応外は 999999（段5f、対応範囲は docs/spec-schema.md）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut range_i = -1;
+  if nominal > 0.0 && nominal <= 3.0 { range_i = 0; }
+  if nominal > 3.0 && nominal <= 6.0 { range_i = 1; }
+  if nominal > 6.0 && nominal <= 10.0 { range_i = 2; }
+  if nominal > 10.0 && nominal <= 18.0 { range_i = 3; }
+  if nominal > 18.0 && nominal <= 30.0 { range_i = 4; }
+  if nominal > 30.0 && nominal <= 50.0 { range_i = 5; }
+  if nominal > 50.0 && nominal <= 80.0 { range_i = 6; }
+  if nominal > 80.0 && nominal <= 120.0 { range_i = 7; }
+  if range_i < 0 { return 999999.0; }
+  if fit == "H7" {
+    if range_i == 0 { return 10.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 21.0; }
+    if range_i == 5 { return 25.0; }
+    if range_i == 6 { return 30.0; }
+    if range_i == 7 { return 35.0; }
+  }
+  if fit == "f7" {
+    if range_i == 0 { return -6.0; }
+    if range_i == 1 { return -10.0; }
+    if range_i == 2 { return -13.0; }
+    if range_i == 3 { return -16.0; }
+    if range_i == 4 { return -20.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -30.0; }
+    if range_i == 7 { return -36.0; }
+  }
+  if fit == "g6" {
+    if range_i == 0 { return -2.0; }
+    if range_i == 1 { return -4.0; }
+    if range_i == 2 { return -5.0; }
+    if range_i == 3 { return -6.0; }
+    if range_i == 4 { return -7.0; }
+    if range_i == 5 { return -9.0; }
+    if range_i == 6 { return -10.0; }
+    if range_i == 7 { return -12.0; }
+  }
+  if fit == "h6" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "h7" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "k6" {
+    if range_i == 0 { return 6.0; }
+    if range_i == 1 { return 9.0; }
+    if range_i == 2 { return 10.0; }
+    if range_i == 3 { return 12.0; }
+    if range_i == 4 { return 15.0; }
+    if range_i == 5 { return 18.0; }
+    if range_i == 6 { return 21.0; }
+    if range_i == 7 { return 25.0; }
+  }
+  if fit == "m6" {
+    if range_i == 0 { return 8.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 21.0; }
+    if range_i == 5 { return 25.0; }
+    if range_i == 6 { return 30.0; }
+    if range_i == 7 { return 35.0; }
+  }
+  if fit == "n6" {
+    if range_i == 0 { return 10.0; }
+    if range_i == 1 { return 16.0; }
+    if range_i == 2 { return 19.0; }
+    if range_i == 3 { return 23.0; }
+    if range_i == 4 { return 28.0; }
+    if range_i == 5 { return 33.0; }
+    if range_i == 6 { return 39.0; }
+    if range_i == 7 { return 45.0; }
+  }
+  if fit == "p6" {
+    if range_i == 0 { return 12.0; }
+    if range_i == 1 { return 20.0; }
+    if range_i == 2 { return 24.0; }
+    if range_i == 3 { return 29.0; }
+    if range_i == 4 { return 35.0; }
+    if range_i == 5 { return 42.0; }
+    if range_i == 6 { return 51.0; }
+    if range_i == 7 { return 59.0; }
+  }
+  return 999999.0;
+}
+fn iso286_lower_um(nominal: Float, fit: String) -> Float
+  intent "ISO 286はめあい記号の下限偏差（µm）。対応外は 999999（段5f）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut range_i = -1;
+  if nominal > 0.0 && nominal <= 3.0 { range_i = 0; }
+  if nominal > 3.0 && nominal <= 6.0 { range_i = 1; }
+  if nominal > 6.0 && nominal <= 10.0 { range_i = 2; }
+  if nominal > 10.0 && nominal <= 18.0 { range_i = 3; }
+  if nominal > 18.0 && nominal <= 30.0 { range_i = 4; }
+  if nominal > 30.0 && nominal <= 50.0 { range_i = 5; }
+  if nominal > 50.0 && nominal <= 80.0 { range_i = 6; }
+  if nominal > 80.0 && nominal <= 120.0 { range_i = 7; }
+  if range_i < 0 { return 999999.0; }
+  if fit == "H7" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "f7" {
+    if range_i == 0 { return -16.0; }
+    if range_i == 1 { return -22.0; }
+    if range_i == 2 { return -28.0; }
+    if range_i == 3 { return -34.0; }
+    if range_i == 4 { return -41.0; }
+    if range_i == 5 { return -50.0; }
+    if range_i == 6 { return -60.0; }
+    if range_i == 7 { return -71.0; }
+  }
+  if fit == "g6" {
+    if range_i == 0 { return -8.0; }
+    if range_i == 1 { return -12.0; }
+    if range_i == 2 { return -14.0; }
+    if range_i == 3 { return -17.0; }
+    if range_i == 4 { return -20.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -29.0; }
+    if range_i == 7 { return -34.0; }
+  }
+  if fit == "h6" {
+    if range_i == 0 { return -6.0; }
+    if range_i == 1 { return -8.0; }
+    if range_i == 2 { return -9.0; }
+    if range_i == 3 { return -11.0; }
+    if range_i == 4 { return -13.0; }
+    if range_i == 5 { return -16.0; }
+    if range_i == 6 { return -19.0; }
+    if range_i == 7 { return -22.0; }
+  }
+  if fit == "h7" {
+    if range_i == 0 { return -10.0; }
+    if range_i == 1 { return -12.0; }
+    if range_i == 2 { return -15.0; }
+    if range_i == 3 { return -18.0; }
+    if range_i == 4 { return -21.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -30.0; }
+    if range_i == 7 { return -35.0; }
+  }
+  if fit == "k6" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 1.0; }
+    if range_i == 2 { return 1.0; }
+    if range_i == 3 { return 1.0; }
+    if range_i == 4 { return 2.0; }
+    if range_i == 5 { return 2.0; }
+    if range_i == 6 { return 2.0; }
+    if range_i == 7 { return 3.0; }
+  }
+  if fit == "m6" {
+    if range_i == 0 { return 2.0; }
+    if range_i == 1 { return 4.0; }
+    if range_i == 2 { return 6.0; }
+    if range_i == 3 { return 7.0; }
+    if range_i == 4 { return 8.0; }
+    if range_i == 5 { return 9.0; }
+    if range_i == 6 { return 11.0; }
+    if range_i == 7 { return 13.0; }
+  }
+  if fit == "n6" {
+    if range_i == 0 { return 4.0; }
+    if range_i == 1 { return 8.0; }
+    if range_i == 2 { return 10.0; }
+    if range_i == 3 { return 12.0; }
+    if range_i == 4 { return 15.0; }
+    if range_i == 5 { return 17.0; }
+    if range_i == 6 { return 20.0; }
+    if range_i == 7 { return 23.0; }
+  }
+  if fit == "p6" {
+    if range_i == 0 { return 6.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 22.0; }
+    if range_i == 5 { return 26.0; }
+    if range_i == 6 { return 32.0; }
+    if range_i == 7 { return 37.0; }
+  }
+  return 999999.0;
+}
+
+
 fn has_suffix(s: String, suffix: String) -> Bool
   intent "文字列が指定の接尾辞で終わるか"
   requires none
@@ -191,7 +436,7 @@ fn has_suffix(s: String, suffix: String) -> Bool
   return true;
 }
 
-fn feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -> String
+fn feature_kind(part_type: String, feature: String, hole_ids: &List<String>, step_ids: &List<String>) -> String
   intent "名前つき形状要素の種類（plane / hole / 空=存在しない）。型が定める表（段5d）"
   requires none
   ensures none
@@ -207,6 +452,23 @@ fn feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -> 
     planes.push("wall.top");
     planes.push("end.x0");
     planes.push("end.x1");
+  } else if part_type == "round_flange" {
+    planes.push("flange.bottom");
+    planes.push("flange.top");
+  } else if part_type == "stepped_shaft" {
+    // 段境界面 shaft.face0..faceN（N=段数）
+    let mut digits = empty_strings();
+    digits.push("0"); digits.push("1"); digits.push("2"); digits.push("3");
+    digits.push("4"); digits.push("5"); digits.push("6"); digits.push("7");
+    digits.push("8"); digits.push("9");
+    let mut fi = 0;
+    while fi <= step_ids.len() && fi < 10 {
+      match digits.get(fi) {
+        Some(d) => { planes.push(cat("shaft.face", d.clone())); }
+        None => {}
+      }
+      fi = fi + 1;
+    }
   } else if part_type == "flat_panel" {
     planes.push("panel.bottom");
     planes.push("panel.top");
@@ -217,6 +479,23 @@ fn feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -> 
   }
   if contains_str(&planes, feature.clone()) {
     return "plane";
+  }
+  if part_type == "round_flange" && feature == "flange.outer" {
+    return "hole";
+  }
+  if part_type == "stepped_shaft" {
+    let mut si = 0;
+    while si < step_ids.len() {
+      match step_ids.get(si) {
+        Some(sid) => {
+          if feature == cat("shaft:", sid.clone()) {
+            return "hole";
+          }
+        }
+        None => {}
+      }
+      si = si + 1;
+    }
   }
   let mut i = 0;
   while i < hole_ids.len() {
@@ -1921,6 +2200,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   top_allowed.push("envelope_mm");
   top_allowed.push("dimensions");
   top_allowed.push("holes");
+  top_allowed.push("steps");
   top_allowed.push("clearance");
   top_allowed.push("manufacturing");
   top_allowed.push("effects");
@@ -1968,13 +2248,16 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   // 型ごとの表: 許される工法と必須寸法 id 集合をここで持つ。
   //   l_bracket: sheet_metal、flange_length/flange_width/height
   //   flat_panel: sheet_metal（曲げなし）、length/width（板厚は material）
+  //   round_flange: machining、outer_diameter/flange_thickness/
+  //     bore_diameter と穴グループ bore/bolt_holes（円周穴配置）
+  //   stepped_shaft: machining、overall_length と steps（2段以上）
   let mut part_type_problems = empty_strings();
   summary.part_type = expect_string(&nodes, root, "part_type", "仕様", &mut type_problems);
-  let part_type_known = summary.part_type == "l_bracket" || summary.part_type == "flat_panel";
+  let part_type_known = summary.part_type == "l_bracket" || summary.part_type == "flat_panel" || summary.part_type == "round_flange" || summary.part_type == "stepped_shaft";
   if summary.part_type == "" {
-    part_type_problems.push("part_type が無いか空（明示必須。l_bracket / flat_panel のいずれかを宣言する）");
+    part_type_problems.push("part_type が無いか空（明示必須。l_bracket / flat_panel / round_flange / stepped_shaft のいずれかを宣言する）");
   } else if !part_type_known {
-    part_type_problems.push(cat("part_type が未知の部品型: ", cat(summary.part_type.clone(), "（対応は l_bracket / flat_panel）")));
+    part_type_problems.push(cat("part_type が未知の部品型: ", cat(summary.part_type.clone(), "（対応は l_bracket / flat_panel / round_flange / stepped_shaft）")));
   }
 
   // units
@@ -2120,6 +2403,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
         }
       } else {
         summary.thickness = read_tol(&nodes, thick_idx, "material.thickness_mm", &mut type_problems);
+        if summary.part_type == "round_flange" || summary.part_type == "stepped_shaft" {
+          material_problems.push("切削型（round_flange/stepped_shaft）に material.thickness_mm（板厚）は宣言できない（厚さ・長さは寸法idと steps で宣言する）");
+        }
       }
       let density_idx = field_idx(&nodes, mat_idx, "density_g_cm3");
       if density_idx >= 0 {
@@ -2189,6 +2475,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
         }
         if summary.part_type == "flat_panel" {
           catalog_problems.push("part_type flat_panel（曲げなし）に material.k_factor が宣言されている（型と宣言の不一致）");
+        }
+        if summary.part_type == "round_flange" || summary.part_type == "stepped_shaft" {
+          catalog_problems.push("切削型（round_flange/stepped_shaft）に material.k_factor（曲げ係数）が宣言されている（型と宣言の不一致）");
         }
       }
     }
@@ -2280,17 +2569,27 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // 型と工法の一致、型の必須寸法 id（段5aの型別表）。
   if part_type_known {
-    if process_name != "" && process_name != "sheet_metal" {
-      part_type_problems.push(cat3("part_type ", summary.part_type.clone(), cat(" と manufacturing.process が不一致: ", cat(process_name.clone(), "（この型の工法は sheet_metal）"))));
+    let mut expected_process = "sheet_metal";
+    if summary.part_type == "round_flange" || summary.part_type == "stepped_shaft" {
+      expected_process = "machining";
+    }
+    if process_name != "" && process_name != expected_process {
+      part_type_problems.push(cat3("part_type ", summary.part_type.clone(), cat(" と manufacturing.process が不一致: ", cat(process_name.clone(), cat("（この型の工法は ", cat(expected_process, "）"))))));
     }
     let mut required_dim_ids = empty_strings();
     if summary.part_type == "l_bracket" {
       required_dim_ids.push("flange_length");
       required_dim_ids.push("flange_width");
       required_dim_ids.push("height");
-    } else {
+    } else if summary.part_type == "flat_panel" {
       required_dim_ids.push("length");
       required_dim_ids.push("width");
+    } else if summary.part_type == "round_flange" {
+      required_dim_ids.push("outer_diameter");
+      required_dim_ids.push("flange_thickness");
+      required_dim_ids.push("bore_diameter");
+    } else {
+      required_dim_ids.push("overall_length");
     }
     let mut rdi = 0;
     while rdi < required_dim_ids.len() {
@@ -2304,6 +2603,114 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
       }
       rdi = rdi + 1;
     }
+  }
+
+  // steps（段5f、stepped_shaft の段宣言）。段ごとに径（基本寸法と
+  // ISO 286 はめあい記号・上限/下限偏差）と長さを持ち、長さ合計が
+  // overall_length と一致しなければならない。偏差は記号から計算した
+  // 値と一致しなければ弾く（対応範囲外の記号・寸法も弾く）。
+  let steps_idx = field_idx(&nodes, root, "steps");
+  let mut step_problems = empty_strings();
+  let mut step_ids = empty_strings();
+  if summary.part_type == "stepped_shaft" {
+    if steps_idx < 0 {
+      step_problems.push("stepped_shaft には steps（2段以上）が必要");
+    } else if node_kind(&nodes, steps_idx) != 5 {
+      type_problems.push("steps は配列でなければならない");
+      step_problems.push("steps が配列でない");
+    } else {
+      let step_items = arr_items(&nodes, steps_idx);
+      if step_items.len() < 2 {
+        step_problems.push("stepped_shaft の steps は2段以上が必要");
+      }
+      if step_items.len() > 9 {
+        step_problems.push("stepped_shaft の steps は9段まで（shaft.face0..face9）");
+      }
+      let mut total_length = 0.0;
+      let mut si = 0;
+      while si < step_items.len() {
+        let item = int_at(&step_items, si);
+        if node_kind(&nodes, item) != 6 {
+          type_problems.push("steps の要素はオブジェクトでなければならない");
+          step_problems.push("steps の要素がオブジェクトでない");
+        } else {
+          let mut allowed = empty_strings();
+          allowed.push("id");
+          allowed.push("diameter_mm");
+          allowed.push("length_mm");
+          check_unknown(&nodes, item, &allowed, "steps[]", &mut unknown_problems);
+          let sid = expect_string(&nodes, item, "id", "steps[]", &mut type_problems);
+          if sid == "" {
+            step_problems.push("steps に id が無いか空の要素がある");
+          } else if contains_str(&step_ids, sid.clone()) {
+            step_problems.push(cat("steps の id が重複している: ", sid.clone()));
+          } else {
+            step_ids.push(sid.clone());
+          }
+          let dia_idx = field_idx(&nodes, item, "diameter_mm");
+          if dia_idx < 0 || node_kind(&nodes, dia_idx) != 6 {
+            type_problems.push(cat("steps ", cat(sid.clone(), " には diameter_mm オブジェクトが必要")));
+            step_problems.push(cat("steps ", cat(sid.clone(), " の diameter_mm が無い")));
+          } else {
+            let mut dia_allowed = empty_strings();
+            dia_allowed.push("nominal");
+            dia_allowed.push("fit");
+            dia_allowed.push("upper_deviation_mm");
+            dia_allowed.push("lower_deviation_mm");
+            check_unknown(&nodes, dia_idx, &dia_allowed, "steps[].diameter_mm", &mut unknown_problems);
+            let nominal = expect_number(&nodes, dia_idx, "nominal", "steps[].diameter_mm", &mut type_problems);
+            let fit = expect_string(&nodes, dia_idx, "fit", "steps[].diameter_mm", &mut type_problems);
+            let upper = expect_number(&nodes, dia_idx, "upper_deviation_mm", "steps[].diameter_mm", &mut type_problems);
+            let lower = expect_number(&nodes, dia_idx, "lower_deviation_mm", "steps[].diameter_mm", &mut type_problems);
+            if nominal <= 0.0 {
+              step_problems.push(cat("steps ", cat(sid.clone(), " の diameter_mm.nominal は正でなければならない")));
+            }
+            if upper < lower {
+              step_problems.push(cat("steps ", cat(sid.clone(), " の上限偏差が下限偏差より小さい")));
+            }
+            if nominal + lower <= 0.0 {
+              step_problems.push(cat("steps ", cat(sid.clone(), " の径の下限（nominal+lower_deviation_mm）が0以下")));
+            }
+            let iso_upper = iso286_upper_um(nominal, fit.clone());
+            let iso_lower = iso286_lower_um(nominal, fit.clone());
+            if iso_upper > 900000.0 || iso_lower > 900000.0 {
+              step_problems.push(cat3("steps ", sid.clone(), cat(" のはめあい記号が対応範囲外: ", cat(fit.clone(), "（対応は H7/f7/g6/h6/h7/k6/m6/n6/p6、基本寸法は120mm以下。範囲外は未検証のため受け付けない）"))));
+            } else if fabs(upper * 1000.0 - iso_upper) > 0.001 || fabs(lower * 1000.0 - iso_lower) > 0.001 {
+              step_problems.push(cat3("steps ", sid.clone(), cat(" の偏差が ISO 286 記号 ", cat(fit.clone(), " から計算した偏差と一致しない"))));
+            }
+          }
+          let len_idx = field_idx(&nodes, item, "length_mm");
+          let length_tol = read_tol(&nodes, len_idx, cat("steps ", cat(sid.clone(), ".length_mm")), &mut type_problems);
+          if len_idx < 0 {
+            type_problems.push(cat("steps ", cat(sid.clone(), " には length_mm が必要")));
+          }
+          tol_problems(cat("steps ", cat(sid.clone(), ".length_mm")), &length_tol, &mut tol_all_problems);
+          total_length = total_length + length_tol.nominal;
+        }
+        si = si + 1;
+      }
+      // 長さ合計と overall_length の一致
+      let mut overall_nominal = 0.0;
+      let mut has_overall = false;
+      let mut di2 = 0;
+      while di2 < summary.dims.len() {
+        match summary.dims.get(di2) {
+          Some(d) => {
+            if d.id.clone() == "overall_length" {
+              overall_nominal = d.nominal;
+              has_overall = true;
+            }
+          }
+          None => {}
+        }
+        di2 = di2 + 1;
+      }
+      if has_overall && step_items.len() >= 2 && fabs(total_length - overall_nominal) > 0.000000001 {
+        step_problems.push("steps の長さ合計が overall_length の基本寸法と一致しない");
+      }
+    }
+  } else if steps_idx >= 0 {
+    step_problems.push(cat("part_type ", cat(summary.part_type.clone(), " に steps は宣言できない（stepped_shaft のみ）")));
   }
 
   // holes
@@ -2331,6 +2738,8 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           allowed.push("diameter_mm");
           allowed.push("position_tol_mm");
           allowed.push("edge_distance_min_mm");
+          allowed.push("bolt_circle_diameter_mm");
+          allowed.push("fit");
           check_unknown(&nodes, item, &allowed, "holes[]", &mut unknown_problems);
           let id = expect_string(&nodes, item, "id", "holes[]", &mut type_problems);
           if id == "" {
@@ -2426,6 +2835,247 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     }
   }
 
+  // round_flange の穴配置（段5f）: 中央穴 bore と円周穴 bolt_holes が
+  // 必須。bolt_holes は bolt_circle_diameter_mm（PCD）を宣言し、全中心が
+  // フランジ中心から PCD/2 の距離にあり、等間隔（重心が中心・最近傍
+  // 弦長がそろう）でなければならない。bore は中心に1つで、径が
+  // bore_diameter 寸法と一致し、fit 宣言があれば ISO 286 偏差と一致する。
+  if summary.part_type == "stepped_shaft" && hole_center_total > 0 {
+    hole_problems.push("stepped_shaft に holes は宣言できない（段の円筒面は steps で宣言する）");
+  }
+  if summary.part_type == "round_flange" {
+    if !contains_str(&hole_ids, "bore") {
+      hole_problems.push("round_flange の必須穴グループ bore が無い");
+    }
+    if !contains_str(&hole_ids, "bolt_holes") {
+      hole_problems.push("round_flange の必須穴グループ bolt_holes が無い");
+    }
+    let mut outer_nominal = 0.0;
+    let mut bore_dim_nominal = 0.0;
+    let mut bore_dim_plus = 0.0;
+    let mut bore_dim_minus = 0.0;
+    let mut has_bore_dim = false;
+    let mut fdi = 0;
+    while fdi < summary.dims.len() {
+      match summary.dims.get(fdi) {
+        Some(d) => {
+          if d.id.clone() == "outer_diameter" {
+            outer_nominal = d.nominal;
+          }
+          if d.id.clone() == "bore_diameter" {
+            bore_dim_nominal = d.nominal;
+            bore_dim_plus = d.plus;
+            bore_dim_minus = d.minus;
+            has_bore_dim = true;
+          }
+        }
+        None => {}
+      }
+      fdi = fdi + 1;
+    }
+    let fc = outer_nominal / 2.0;
+    if holes_idx >= 0 && node_kind(&nodes, holes_idx) == 5 && outer_nominal > 0.0 {
+      let items = arr_items(&nodes, holes_idx);
+      let mut i = 0;
+      while i < items.len() {
+        let item = int_at(&items, i);
+        if node_kind(&nodes, item) == 6 {
+          let gid = get_str(&nodes, field_idx(&nodes, item, "id"));
+          let centers = arr_items(&nodes, field_idx(&nodes, item, "centers_mm"));
+          let dia_idx = field_idx(&nodes, item, "diameter_mm");
+          let diameter = read_tol(&nodes, dia_idx, "holes.diameter_mm", &mut type_problems);
+          let position_tol = get_num(&nodes, field_idx(&nodes, item, "position_tol_mm"));
+          // fit 宣言（ISO 286）: 径公差が記号の偏差帯と一致すること
+          let fit_idx = field_idx(&nodes, item, "fit");
+          if fit_idx >= 0 {
+            let fit = get_str(&nodes, fit_idx);
+            let iso_upper = iso286_upper_um(diameter.nominal, fit.clone());
+            let iso_lower = iso286_lower_um(diameter.nominal, fit.clone());
+            if iso_upper > 900000.0 || iso_lower > 900000.0 {
+              hole_problems.push(cat3("holes ", gid.clone(), cat(" のはめあい記号が対応範囲外: ", cat(fit.clone(), "（対応は H7/f7/g6/h6/h7/k6/m6/n6/p6、基本寸法は120mm以下）"))));
+            } else if fabs(diameter.plus * 1000.0 - iso_upper) > 0.001 || fabs((0.0 - diameter.minus) * 1000.0 - iso_lower) > 0.001 {
+              hole_problems.push(cat3("holes ", gid.clone(), cat(" の径公差が ISO 286 記号 ", cat(fit.clone(), " から計算した偏差帯と一致しない"))));
+            }
+          }
+          // 円周境界への端距離（外形箱の端ではなく円形外形で測る）
+          let edge_min = get_num(&nodes, field_idx(&nodes, item, "edge_distance_min_mm"));
+          let mut eci = 0;
+          while eci < centers.len() {
+            let center = int_at(&centers, eci);
+            let pair = arr_items(&nodes, center);
+            if pair.len() == 2 {
+              let x = get_num(&nodes, int_at(&pair, 0));
+              let y = get_num(&nodes, int_at(&pair, 1));
+              let dist = fsqrt((x - fc) * (x - fc) + (y - fc) * (y - fc));
+              let radial_edge = outer_nominal / 2.0 - dist;
+              if radial_edge - position_tol < edge_min - 0.000001 {
+                hole_problems.push(cat3("holes ", gid.clone(), " の円周境界への端距離（位置公差を引いた最悪値）が edge_distance_min_mm 未満"));
+              }
+              if diameter.present && radial_edge < (diameter.nominal + diameter.plus) / 2.0 + position_tol - 0.000001 {
+                hole_problems.push(cat3("holes ", gid.clone(), " がフランジ外形からはみ出す（最大半径＋位置公差が円周境界への距離を超える）"));
+              }
+            }
+            eci = eci + 1;
+          }
+          if gid == "bore" {
+            if centers.len() != 1 {
+              hole_problems.push("holes bore の中心は1つでなければならない");
+            } else {
+              let center = int_at(&centers, 0);
+              let pair = arr_items(&nodes, center);
+              if pair.len() == 2 {
+                let x = get_num(&nodes, int_at(&pair, 0));
+                let y = get_num(&nodes, int_at(&pair, 1));
+                if fabs(x - fc) > 0.000001 || fabs(y - fc) > 0.000001 {
+                  hole_problems.push("holes bore の中心がフランジ中心（outer_diameter/2, outer_diameter/2）と一致しない");
+                }
+              }
+            }
+            if has_bore_dim && diameter.present {
+              if fabs(diameter.nominal - bore_dim_nominal) > 0.000000001 || fabs(diameter.plus - bore_dim_plus) > 0.000000001 || fabs(diameter.minus - bore_dim_minus) > 0.000000001 {
+                hole_problems.push("holes bore の径が bore_diameter 寸法と一致しない");
+              }
+            }
+            if field_idx(&nodes, item, "bolt_circle_diameter_mm") >= 0 {
+              hole_problems.push("holes bore に bolt_circle_diameter_mm は宣言できない");
+            }
+          }
+          if gid == "bolt_holes" {
+            let pcd_idx = field_idx(&nodes, item, "bolt_circle_diameter_mm");
+            if pcd_idx < 0 {
+              hole_problems.push("holes bolt_holes には bolt_circle_diameter_mm（PCD）が必要");
+            } else {
+              let pcd = read_tol(&nodes, pcd_idx, "holes bolt_holes.bolt_circle_diameter_mm", &mut type_problems);
+              tol_problems("holes bolt_holes.bolt_circle_diameter_mm", &pcd, &mut tol_all_problems);
+              if centers.len() < 3 {
+                hole_problems.push("holes bolt_holes の円周穴は3つ以上が必要");
+              }
+              if pcd.present && pcd.nominal + pcd.plus + diameter.nominal + diameter.plus > outer_nominal {
+                hole_problems.push("holes bolt_holes がフランジ外形からはみ出す（PCD最大値＋穴径最大値が外径を超える）");
+              }
+              if pcd.present && diameter.present && pcd.nominal - pcd.minus - (diameter.nominal + diameter.plus) < bore_dim_nominal + bore_dim_plus {
+                hole_problems.push("holes bolt_holes が中央穴 bore と重なる（PCD最小値−穴径最大値が中央穴径最大値未満）");
+              }
+              // 中心座標を集めて PCD・重心・最近傍弦長を照合する
+              let mut xs = List.new();
+              let mut ys = List.new();
+              let mut ci = 0;
+              while ci < centers.len() {
+                let center = int_at(&centers, ci);
+                let pair = arr_items(&nodes, center);
+                if pair.len() == 2 {
+                  xs.push(get_num(&nodes, int_at(&pair, 0)));
+                  ys.push(get_num(&nodes, int_at(&pair, 1)));
+                }
+                ci = ci + 1;
+              }
+              if xs.len() == centers.len() && xs.len() >= 3 && pcd.present {
+                let mut sum_x = 0.0;
+                let mut sum_y = 0.0;
+                let mut min_chord = 0.0;
+                let mut max_chord = 0.0;
+                let mut ai = 0;
+                while ai < xs.len() {
+                  let x = float_at(&xs, ai);
+                  let y = float_at(&ys, ai);
+                  sum_x = sum_x + x;
+                  sum_y = sum_y + y;
+                  let dist = fsqrt((x - fc) * (x - fc) + (y - fc) * (y - fc));
+                  if fabs(dist * 2.0 - pcd.nominal) > pcd.plus + pcd.minus + position_tol * 2.0 + 0.000001 {
+                    hole_problems.push("holes bolt_holes の中心が bolt_circle_diameter_mm（PCD）の円周上にない");
+                  }
+                  let mut nearest = 0.0;
+                  let mut has_nearest = false;
+                  let mut aj = 0;
+                  while aj < xs.len() {
+                    if aj != ai {
+                      let ex = float_at(&xs, aj) - x;
+                      let ey = float_at(&ys, aj) - y;
+                      let chord = fsqrt(ex * ex + ey * ey);
+                      if chord < 0.000001 {
+                        hole_problems.push("holes bolt_holes の中心が重複している");
+                      }
+                      if !has_nearest || chord < nearest {
+                        nearest = chord;
+                        has_nearest = true;
+                      }
+                    }
+                    aj = aj + 1;
+                  }
+                  if ai == 0 || nearest < min_chord {
+                    min_chord = nearest;
+                  }
+                  if ai == 0 || nearest > max_chord {
+                    max_chord = nearest;
+                  }
+                  ai = ai + 1;
+                }
+                let n = to_float(xs.len());
+                if fabs(sum_x / n - fc) > position_tol + 0.000001 || fabs(sum_y / n - fc) > position_tol + 0.000001 {
+                  hole_problems.push("holes bolt_holes の重心がフランジ中心と一致しない（円周等間隔でない）");
+                }
+                if max_chord - min_chord > position_tol * 2.0 + 0.000001 {
+                  hole_problems.push("holes bolt_holes の最近傍弦長がそろっていない（円周等間隔でない）");
+                }
+                // 角度間隔: 重心と最近傍弦長だけでは 60°/120° の交互配置を
+                // 通してしまうため、各穴から反時計回りの最近傍までの
+                // 角度の余弦（単位ベクトルの内積）が全穴でそろうかを見る。
+                let mut min_gap_dot = 0.0;
+                let mut max_gap_dot = 0.0;
+                let mut has_gap = false;
+                let mut gi2 = 0;
+                while gi2 < xs.len() {
+                  let x1 = float_at(&xs, gi2) - fc;
+                  let y1 = float_at(&ys, gi2) - fc;
+                  let r1 = fsqrt(x1 * x1 + y1 * y1);
+                  let mut best_dot = 0.0;
+                  let mut has_best = false;
+                  let mut gj = 0;
+                  while gj < xs.len() {
+                    if gj != gi2 {
+                      let x2 = float_at(&xs, gj) - fc;
+                      let y2 = float_at(&ys, gj) - fc;
+                      let r2 = fsqrt(x2 * x2 + y2 * y2);
+                      let cross = x1 * y2 - y1 * x2;
+                      if cross > 0.000001 && r1 > 0.0 && r2 > 0.0 {
+                        let dot_v = (x1 * x2 + y1 * y2) / (r1 * r2);
+                        if !has_best || dot_v > best_dot {
+                          best_dot = dot_v;
+                          has_best = true;
+                        }
+                      }
+                    }
+                    gj = gj + 1;
+                  }
+                  if !has_best {
+                    hole_problems.push("holes bolt_holes の角度間隔が180度以上ある（円周等間隔でない）");
+                  } else {
+                    if !has_gap || best_dot < min_gap_dot {
+                      min_gap_dot = best_dot;
+                    }
+                    if !has_gap || best_dot > max_gap_dot {
+                      max_gap_dot = best_dot;
+                    }
+                    has_gap = true;
+                  }
+                  gi2 = gi2 + 1;
+                }
+                if has_gap && pcd.nominal > 0.0
+                  && max_gap_dot - min_gap_dot > 4.0 * position_tol / (pcd.nominal / 2.0) + 0.000001 {
+                  hole_problems.push("holes bolt_holes の角度間隔がそろっていない（円周等間隔でない）");
+                }
+              }
+            }
+          }
+          if gid != "bore" && gid != "bolt_holes" && field_idx(&nodes, item, "bolt_circle_diameter_mm") >= 0 {
+            hole_problems.push(cat("holes ", cat(gid.clone(), " に bolt_circle_diameter_mm は宣言できない（bolt_holes のみ）")));
+          }
+        }
+        i = i + 1;
+      }
+    }
+  }
+
   // datums / geometric_tolerances（段5d、ADR 0006 決定5）。
   // 付着先は型が定める名前つき形状要素で指す。種類は平面度・平行度・
   // 直角度・位置度・同軸度の5種（それ以外は未対応として弾く）。
@@ -2473,7 +3123,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           } else if contains_str(&datum_ids, did.clone()) {
             geo_problems.push(cat("datums の id が重複している: ", did.clone()));
           }
-          let dkind = feature_kind(summary.part_type.clone(), dfeature.clone(), &geo_hole_ids);
+          let dkind = feature_kind(summary.part_type.clone(), dfeature.clone(), &geo_hole_ids, &step_ids);
           if dfeature == "" {
             geo_problems.push(cat("datums ", cat(did.clone(), " に feature が無いか空")));
           } else if part_type_known && dkind == "" {
@@ -2543,7 +3193,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
             }
           }
           // 付着先の存在と種類適合
-          let fkind = feature_kind(summary.part_type.clone(), gfeature.clone(), &geo_hole_ids);
+          let fkind = feature_kind(summary.part_type.clone(), gfeature.clone(), &geo_hole_ids, &step_ids);
           if gfeature == "" {
             geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " に feature が無いか空"));
           } else if part_type_known && fkind == "" {
@@ -2621,11 +3271,14 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
                     geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " のデータムが付着先自身を指している"));
                   }
                   if known_kind && dkind2 != "" {
-                    if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position") && dkind2 != "plane" {
+                    if (gkind == "parallelism" || gkind == "position") && dkind2 != "plane" {
                       geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは平面でなければならない: ", ref_id.clone())));
                     }
+                    if gkind == "perpendicularity" && dkind2 != "plane" && dkind2 != "hole" {
+                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone())));
+                    }
                     if gkind == "coaxiality" && dkind2 != "hole" {
-                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは穴（hole:<穴id>）でなければならない: ", ref_id.clone())));
+                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは軸（穴・段・外周）でなければならない: ", ref_id.clone())));
                     }
                   }
                 }
@@ -2828,6 +3481,29 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
       if field_idx(&nodes, rules_idx2, "flange_min_mm") >= 0 {
         part_type_problems.push("part_type flat_panel に flange_min_mm（L字ブラケットの脚長規則）が宣言されている");
       }
+    }
+  }
+
+  // 切削型（段5f）は板金専用の規則・DXF書き出しと矛盾する。
+  if (summary.part_type == "round_flange" || summary.part_type == "stepped_shaft") && mfg_idx >= 0 && node_kind(&nodes, mfg_idx) == 6 {
+    let rules_idx3 = field_idx(&nodes, mfg_idx, "rules");
+    if rules_idx3 >= 0 && node_kind(&nodes, rules_idx3) == 6 {
+      if field_idx(&nodes, rules_idx3, "bend_radius_min_mm") >= 0 || field_idx(&nodes, rules_idx3, "bend_radius_min_vs_thickness") >= 0 || field_idx(&nodes, rules_idx3, "flange_min_mm") >= 0 {
+        part_type_problems.push("切削型（round_flange/stepped_shaft）に板金専用の製造規則（bend_radius_min_mm/bend_radius_min_vs_thickness/flange_min_mm）が宣言されている（型と宣言の不一致）");
+      }
+    }
+  }
+  if summary.part_type == "round_flange" || summary.part_type == "stepped_shaft" {
+    // effects の解析前なので、宣言ノードを直接読む
+    let eff_idx0 = field_idx(&nodes, root, "effects");
+    let writes_items = arr_items(&nodes, field_idx(&nodes, eff_idx0, "writes"));
+    let mut dxi = 0;
+    while dxi < writes_items.len() {
+      let w = int_at(&writes_items, dxi);
+      if get_str(&nodes, field_idx(&nodes, w, "format")) == "dxf" {
+        part_type_problems.push("切削型（round_flange/stepped_shaft）に dxf 書き出しは宣言できない（展開図は板金型のみ）");
+      }
+      dxi = dxi + 1;
     }
   }
 
@@ -3339,6 +4015,11 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     add_check(&mut checks, "holes", "unverified", "stage1", "envelope_mm が読めないため、穴中心の範囲・端距離・板端跨ぎ検査は未検証");
   } else {
     add_check(&mut checks, "holes", "pass", "stage1", "穴の位置・端距離に問題は無い");
+  }
+  if summary.part_type == "stepped_shaft" || steps_idx >= 0 {
+    finish_check(&mut checks, "shaft_steps", "stage1", &step_problems, "段宣言（径のはめあい偏差・長さ合計）に問題は無い");
+  } else {
+    add_check(&mut checks, "shaft_steps", "unverified", "optional", "stepped_shaft でないため段宣言の検査は未検証");
   }
   if datums_idx < 0 && geo_idx < 0 {
     add_check(&mut checks, "geometric_tolerances", "unverified", "optional", "datums/geometric_tolerances 未宣言のため幾何公差の宣言検査は未検証");
