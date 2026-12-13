@@ -561,11 +561,26 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut b = empty_nodes_j();
   let mut checks = empty_checks();
 
+  // 部品型（段5a）。未知・未指定は合格と偽らず不合格にする。
+  let part_type = get_str(&sn, field_idx(&sn, sroot, "part_type"));
+  let is_flat_panel = part_type == "flat_panel";
+  let is_l_bracket = part_type == "l_bracket";
   let meas_ok = get_bool(&mn, field_idx(&mn, mroot, "ok"));
   let readback = field_idx(&mn, mroot, "readback");
   let has_readback = meas_ok && node_kind(&mn, readback) == 6;
   let generated = field_idx(&mn, mroot, "generated");
   let has_generated = node_kind(&mn, generated) == 6;
+
+  let pt_measured = b_null(&mut b);
+  let mut pt_declared = b_null(&mut b);
+  if field_idx(&sn, sroot, "part_type") >= 0 {
+    pt_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "part_type"));
+  }
+  if is_flat_panel || is_l_bracket {
+    add_jcheck(&mut checks, "part_type", "pass", "stage2", "部品型が宣言され、対応型である", pt_measured, pt_declared);
+  } else {
+    add_jcheck(&mut checks, "part_type", "fail", "stage2", "part_type が未指定か未知の部品型（明示必須。l_bracket / flat_panel）", pt_measured, pt_declared);
+  }
 
   // --- 往復検査（stage2 必須） ---
   let rb_bbox = field_idx(&mn, readback, "bbox_size_mm");
@@ -617,10 +632,17 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     add_jcheck(&mut checks, "roundtrip", "pass", "stage2", "既存STEPの読み戻し測定が得られ、形状が妥当である（測定モード）", rt_measured, rt_declared);
   }
 
+  let material_early = field_idx(&sn, sroot, "material");
+  let thickness_decl_early = field_idx(&sn, material_early, "thickness_mm");
+
   // --- 外形寸法（stage2 必須） ---
-  let dim_l = find_dim(&sn, sroot, "flange_length");
-  let dim_w = find_dim(&sn, sroot, "flange_width");
+  let mut dim_l = find_dim(&sn, sroot, "flange_length");
+  let mut dim_w = find_dim(&sn, sroot, "flange_width");
   let dim_h = find_dim(&sn, sroot, "height");
+  if is_flat_panel {
+    dim_l = find_dim(&sn, sroot, "length");
+    dim_w = find_dim(&sn, sroot, "width");
+  }
   let mut outer_measured = b_null(&mut b);
   if has_readback {
     outer_measured = copy_node(&mut b, &mn, rb_bbox);
@@ -632,15 +654,25 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if dim_w.found {
     outer_declared_items.push(copy_node(&mut b, &sn, dim_w.node));
   }
-  if dim_h.found {
+  if dim_h.found && !is_flat_panel {
     outer_declared_items.push(copy_node(&mut b, &sn, dim_h.node));
   }
+  if is_flat_panel && thickness_decl_early >= 0 {
+    outer_declared_items.push(copy_node(&mut b, &sn, thickness_decl_early));
+  }
   let outer_declared = b_arr(&mut b, outer_declared_items);
-  if !dim_l.found || !dim_w.found || !dim_h.found {
-    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "段2対応形状に必要な寸法id（flange_length/flange_width/height）が宣言に無い", outer_measured, outer_declared);
+  let outer_dims_missing = !dim_l.found || !dim_w.found || (!is_flat_panel && !dim_h.found) || (is_flat_panel && thickness_decl_early < 0);
+  let mut outer_z_ok = false;
+  if has_readback && is_flat_panel && thickness_decl_early >= 0 {
+    outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), num_field(&sn, thickness_decl_early, "nominal"), num_field(&sn, thickness_decl_early, "tol_plus"), num_field(&sn, thickness_decl_early, "tol_minus"));
+  } else if has_readback && dim_h.found {
+    outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus);
+  }
+  if outer_dims_missing {
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "部品型に必要な寸法id（l_bracket: flange_length/flange_width/height、flat_panel: length/width と material.thickness_mm）が宣言に無い", outer_measured, outer_declared);
   } else if !has_readback {
     add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻し測定が無いため外形を照合できない", outer_measured, outer_declared);
-  } else if within_tol(arr_num(&mn, rb_bbox, 0), dim_l.nominal, dim_l.plus, dim_l.minus) && within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus) && within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus) {
+  } else if within_tol(arr_num(&mn, rb_bbox, 0), dim_l.nominal, dim_l.plus, dim_l.minus) && within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus) && outer_z_ok {
     add_jcheck(&mut checks, "outer_dimensions", "pass", "stage2", "読み戻した外形寸法が宣言公差内である", outer_measured, outer_declared);
   } else {
     add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻した外形寸法が宣言公差の外である", outer_measured, outer_declared);
@@ -682,8 +714,8 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "material.thickness_mm が宣言に無い", thick_measured, thick_declared);
   } else if !has_readback || !is_num(&mn, thick_value_idx) {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻しから板厚を測定できていない", thick_measured, thick_declared);
-  } else if within_tol(get_num(&mn, thick_value_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) && wall_within_tol(&mn, readback, &sn, thickness_decl) {
-    add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻した底板と壁の板厚（面を特定した平行平面の間隔）が宣言公差内である", thick_measured, thick_declared);
+  } else if within_tol(get_num(&mn, thick_value_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) && (is_flat_panel || wall_within_tol(&mn, readback, &sn, thickness_decl)) {
+    add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻した板厚（面を特定した平行平面の間隔。L字ブラケットは底板と壁の両方）が宣言公差内である", thick_measured, thick_declared);
   } else {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻した板厚が宣言公差の外である", thick_measured, thick_declared);
   }
@@ -697,6 +729,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut d_plus = empty_floats();
   let mut d_minus = empty_floats();
   let mut d_postol = empty_floats();
+  let mut d_edge = empty_floats();
   let mut gi = 0;
   while gi < hole_groups.len() {
     let g = int_at(&hole_groups, gi);
@@ -711,6 +744,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       d_plus.push(num_field(&sn, dia, "tol_plus"));
       d_minus.push(num_field(&sn, dia, "tol_minus"));
       d_postol.push(num_field(&sn, g, "position_tol_mm"));
+      d_edge.push(num_field(&sn, g, "edge_distance_min_mm"));
       ci2 = ci2 + 1;
     }
     gi = gi + 1;
@@ -819,6 +853,61 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       add_jcheck(&mut checks, "hole_diameter", "pass", "stage2", "読み戻した穴径（円筒半径の2倍）が宣言公差内である", holes_measured2, holes_declared2);
     } else {
       add_jcheck(&mut checks, "hole_diameter", "fail", "stage2", "読み戻した穴径が宣言公差の外、または穴数が一致しない", holes_measured2, holes_declared2);
+    }
+  }
+
+  // --- 穴の端距離（宣言があれば stage3。中心から読み戻し外形の端まで） ---
+  let mut edge_measured = b_null(&mut b);
+  let mut edge_declared = b_null(&mut b);
+  if holes_decl >= 0 {
+    edge_declared = copy_node(&mut b, &sn, holes_decl);
+  }
+  if dx.len() == 0 {
+    add_jcheck(&mut checks, "hole_edge_distance", "unverified", "optional", "holes 未宣言のため端距離の照合は未検証", edge_measured, edge_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "hole_edge_distance", "fail", "stage3", "読み戻し測定が無いため端距離を照合できない", edge_measured, edge_declared);
+  } else {
+    let rb_min = field_idx(&mn, readback, "bbox_min_mm");
+    let rb_max = field_idx(&mn, readback, "bbox_max_mm");
+    let mut edge_ok = true;
+    let mut min_edge = 0.0;
+    let mut has_min_edge = false;
+    let mut ek = 0;
+    while ek < dx.len() {
+      // 対応づいた測定中心があればそれを、無ければ宣言中心を使う。
+      let mut cx = float_at(&dx, ek);
+      let mut cy = float_at(&dy, ek);
+      let em = int_at(&matched, ek);
+      if em >= 0 {
+        cx = float_at(&mx, em);
+        cy = float_at(&my, em);
+      } else {
+        edge_ok = false;
+      }
+      let mut edge = cx - arr_num(&mn, rb_min, 0);
+      if arr_num(&mn, rb_max, 0) - cx < edge {
+        edge = arr_num(&mn, rb_max, 0) - cx;
+      }
+      if cy - arr_num(&mn, rb_min, 1) < edge {
+        edge = cy - arr_num(&mn, rb_min, 1);
+      }
+      if arr_num(&mn, rb_max, 1) - cy < edge {
+        edge = arr_num(&mn, rb_max, 1) - cy;
+      }
+      if !has_min_edge || edge < min_edge {
+        min_edge = edge;
+        has_min_edge = true;
+      }
+      if edge < float_at(&d_edge, ek) - eps() {
+        edge_ok = false;
+      }
+      ek = ek + 1;
+    }
+    edge_measured = b_num(&mut b, min_edge);
+    if edge_ok {
+      add_jcheck(&mut checks, "hole_edge_distance", "pass", "stage3", "読み戻した穴中心から外形端までの最小端距離が宣言下限以上である", edge_measured, edge_declared);
+    } else {
+      add_jcheck(&mut checks, "hole_edge_distance", "fail", "stage3", "穴の端距離が宣言下限未満、または対応する測定穴が無い", edge_measured, edge_declared);
     }
   }
 
@@ -1019,6 +1108,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   }
   if flange_min_idx < 0 {
     add_jcheck(&mut checks, "mfg_flange_min", "unverified", "optional", "最小フランジの規則が未宣言のため検査は未検証", flange_measured, rules_declared_flange);
+  } else if is_flat_panel {
+    mfg_any_declared = true;
+    mfg_any_fail = true;
+    add_jcheck(&mut checks, "mfg_flange_min", "fail", "stage3", "flat_panel（曲げなし）に flange_min_mm が宣言されている（型と規則の不一致）", flange_measured, rules_declared_flange);
   } else {
     mfg_any_declared = true;
     if !has_readback {
@@ -1039,7 +1132,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     wall_value = get_num(&mn, thick_value_idx);
     has_wall_value = true;
     let wall_idx2 = field_idx(&mn, readback, "wall_thickness_mm");
-    if is_num(&mn, wall_idx2) && get_num(&mn, wall_idx2) < wall_value {
+    if !is_flat_panel && is_num(&mn, wall_idx2) && get_num(&mn, wall_idx2) < wall_value {
       wall_value = get_num(&mn, wall_idx2);
     }
     wall_measured = b_num(&mut b, wall_value);
@@ -1118,10 +1211,30 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     if r_nom > 0.0 {
       expected_flat = dim_w.nominal + dim_h.nominal - 2.0 * (r_nom + t_nom) + 1.5707963267948966 * (r_nom + 0.5 * t_nom);
     }
+    if is_flat_panel {
+      // 曲げなし: DXF輪郭はそのまま length x width で、曲げ線は無い。
+      expected_flat = dim_w.nominal;
+      r_nom = 0.0;
+    }
     let outline = field_idx(&mn, dxf_meas, "outline_size_mm");
     let outline_x = arr_num(&mn, outline, 0);
     let outline_y = arr_num(&mn, outline, 1);
-    let mut dxf_ok = fabs(outline_x - dim_l.nominal) <= 0.001 && fabs(outline_y - expected_flat) <= 0.001;
+    let outline_min = field_idx(&mn, dxf_meas, "outline_min_mm");
+    let mut dxf_ok = fabs(outline_x - dim_l.nominal) <= 0.001 && fabs(outline_y - expected_flat) <= 0.001 && fabs(arr_num(&mn, outline_min, 0)) <= 0.001 && fabs(arr_num(&mn, outline_min, 1)) <= 0.001;
+    // 曲げ線: flat_panel は無し、L字は接線位置（worker と同じ近似式）。
+    let bend_lines = arr_items(&mn, field_idx(&mn, dxf_meas, "bend_lines_mm"));
+    if is_flat_panel {
+      if bend_lines.len() != 0 {
+        dxf_ok = false;
+      }
+    } else if r_nom > 0.0 {
+      let bend_allowance = 1.5707963267948966 * (r_nom + 0.5 * t_nom);
+      if bend_lines.len() != 2 || fabs(get_num(&mn, int_at(&bend_lines, 0)) - (dim_w.nominal - (r_nom + t_nom))) > 0.001 || fabs(get_num(&mn, int_at(&bend_lines, 1)) - (dim_w.nominal - (r_nom + t_nom) + bend_allowance)) > 0.001 {
+        dxf_ok = false;
+      }
+    } else if bend_lines.len() != 1 || fabs(get_num(&mn, int_at(&bend_lines, 0)) - (dim_w.nominal - t_nom)) > 0.001 {
+      dxf_ok = false;
+    }
     let circles = arr_items(&mn, field_idx(&mn, dxf_meas, "circles"));
     if circles.len() != dx.len() {
       dxf_ok = false;
@@ -1167,7 +1280,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       dxi = dxi + 1;
     }
     if dxf_ok {
-      add_jcheck(&mut checks, "dxf_flat_pattern", "pass", "stage3", "DXF展開輪郭の寸法と穴中心・穴径が宣言と一致する（展開幅はK=0.5の近似式）", dxf_measured, dxf_declared_node);
+      add_jcheck(&mut checks, "dxf_flat_pattern", "pass", "stage3", "DXF輪郭の寸法・原点・曲げ線と穴中心・穴径が宣言と一致する（L字の展開幅はK=0.5の近似式、flat_panelは曲げなしで輪郭そのまま）", dxf_measured, dxf_declared_node);
     } else {
       add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "DXF展開輪郭の寸法または穴が宣言と一致しない", dxf_measured, dxf_declared_node);
     }
@@ -1283,6 +1396,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     cj = cj + 1;
   }
   let checks_node = b_arr(&mut b, check_items);
+  let part_type_node = b_str(&mut b, part_type.clone());
   let name_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "name")));
   let version_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "version")));
   let spec_node = copy_node(&mut b, &sn, sroot);
@@ -1297,6 +1411,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let conformance_node = b_str(&mut b, conformance);
   let reason_node = b_str(&mut b, conformance_reason);
   let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("part_type", part_type_node));
   root_fields.push(JsonField.new("name", name_node));
   root_fields.push(JsonField.new("version", version_node));
   root_fields.push(JsonField.new("spec", spec_node));
