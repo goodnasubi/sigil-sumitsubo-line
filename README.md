@@ -2,10 +2,12 @@
 
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
-（生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）が完了し、
-設計仕様の欠落・矛盾の機械検査に加えて、板金 L 字ブラケットを仕様から
-生成し、書き出した STEP を読み戻して宣言公差と照合し、keepoutとの
-干渉・最小すきま、製造規則、曲げ半径、DXF展開輪郭まで検査できます。
+（生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
+（出所証明とレビュー画面）が完了し、設計仕様の欠落・矛盾の機械検査に
+加えて、板金 L 字ブラケットを仕様から生成し、書き出した STEP を読み戻して
+宣言公差と照合し、keepoutとの干渉・最小すきま、製造規則、曲げ半径、
+DXF展開輪郭まで検査し、その仕様・検査結果・生成物を束ねたマニフェストに
+forge-attest で署名・検証できます。
 墨壺は、糸を張って正確な線を打つ大工道具です。打った線から外れたら通らない、
 という性質をそのまま設計の検査に持ち込みます。
 
@@ -42,17 +44,19 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 | 段1 | 仕様チェッカ（幾何なし。欠落・矛盾の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
-| 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | 作業中（下書き PR #13、未マージ。まだ使えません） |
+| 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | 未着手 |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。
 
 ## 状態
 
-**段3完了。板金 L 字ブラケットの生成、読み戻し照合、干渉・製造条件検査、
-DXF展開輪郭の書き出しが使えます。
-段4（forge-attest による出所証明、Atelier 表示）は下書き PR #13 で作業中で、
-main には入っていないため、まだ使えません。**
+**段4完了。板金 L 字ブラケットの生成、読み戻し照合、干渉・製造条件検査、
+DXF展開輪郭の書き出しに加えて、出所証明（マニフェストの作成と
+forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
+Atelier の検品室で表示できます。
+段5（部品ライブラリ、アセンブリと部品間干渉検査、STEP AP242 の PMI）は
+未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -79,14 +83,26 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 に記録しています。DXF展開幅は曲げ代の近似式（K=0.5）によるもので、
 近似の妥当性そのものは未検証です。
 
+段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
+バックエンドの版（版固定した依存一式の導入版）・検査結果・生成物
+（STEP/STL/DXF）の SHA-256 をマニフェスト（正規化 JSON、時刻を含まない）に
+まとめ、forge-attest（goodnasubi/sigil-forge-attest）でマニフェストを
+成果物として署名・検証します。検証は署名の検証に加えて、手元の仕様・
+検査結果・生成物を再計算してマニフェストと照合し、`pass`／`fail`／
+`unverified`（署名を検証できなかった。合格と偽らない）の3値で出します。
+生成物を1バイト変えても、仕様や検査結果を変えても検証は落ちます。
+**ハッシュはマニフェスト作成時点の成果物の同定であり、再生成したときの
+バイト列の完全一致（再現性）は主張しません**（STEP には生成時刻等が入り
+得るため）。再現性は仕様と版固定で再生成し、測定値が一致することで示します。
+具体形は [ADR 0005](docs/decisions/0005-stage4-provenance-manifest.md) に
+記録しています。秘密鍵はリポジトリに置かず、試験用の鍵は試験の中で作ります。
+
 ### まだできないこと
 
-- 段4の出所証明（仕様・検査結果・生成物ハッシュのマニフェストへの
-  forge-attest 署名と検証）と、Atelier での仕様・検査結果の表示。
-  下書き PR #13 で作業中で、main には入っていません。
 - 段5の部品ライブラリ、複数部品のアセンブリと部品間干渉検査、
-  STEP AP242 の PMI 書き出し。実装はありません（設計調査の ADR 0006 草案が
-  下書き PR #14 にあるだけです）。
+  STEP AP242 の PMI 書き出し。実装はありません（設計調査の
+  [ADR 0006 草案](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
+  [調査メモ](docs/stage5-research.md)があるだけです）。
 - 板金 L 字ブラケット以外の形状。`manufacturing.process` が `sheet_metal`
   でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
   座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
@@ -125,6 +141,27 @@ sh test.sh
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage2.py
 # テスト（段3: 干渉・すきま不足・製造規則違反・曲げR・DXF・未宣言系）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage3.py
+
+# 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
+python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
+python3 attest.py manifest --spec examples/mounting_bracket.json --result result.json \
+  --out manifest.json --python .venv/bin/python
+python3 attest.py sign --manifest manifest.json --key ci.key --trust-bundle bundle.json \
+  --revocations revocations.json --out manifest.attest.json \
+  --source-commit "$(git rev-parse HEAD)" --clock-error 300
+python3 attest.py verify --manifest manifest.json --attest manifest.attest.json \
+  --spec examples/mounting_bracket.json --result result.json \
+  --trust-bundle bundle.json --revocations revocations.json \
+  --lock empty-lock.json --allowlist empty-allowlist.json --clock-error 300 \
+  --report verify.json
+# 鍵・信頼束・失効一覧・ロック表・許可表の形式は forge-attest の README に従う
+# （依存は束ねないので、ロック表・許可表は {"version":"v1","entries":[]} でよい）
+
+# テスト（段4: 正常系・生成物の1バイト改変・仕様/検査結果の変更・マニフェスト改ざん・
+# 信頼されない鍵・生成物の欠落・署名を検証できない場合）
+.venv/bin/pip install -r requirements-test.txt
+FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/python \
+  .venv/bin/python test_stage4.py
 ```
 
 出力 JSON には、宣言仕様の写し `spec`、生成ファイル一覧 `files`、
@@ -137,12 +174,15 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage3.py
 ## Sigil 一族での位置づけ
 
 - **forge-attest（出所証明）**: 設計仕様、パラメータ、バックエンドとその版、
-  検査結果、生成物のハッシュをマニフェストにまとめ、署名・検証する連携を
-  段4で目指します。「どの仕様から、どの道具の版で、検査を通って生まれた
-  部品か」を後から確かめられるようにするためです。
-- **Atelier（IDE／工房）**: 仕様のレビュー画面、検査結果の表示、人間の
-  承認境界の置き場として段4で接続する想定です。まず CLI で
-  仕様→生成→検査→署名を通すことを先にします。
+  検査結果、生成物のハッシュをマニフェストにまとめ、forge-attest で
+  署名・検証します（段4、`attest.py`）。「どの仕様から、どの道具の版で、
+  検査を通って生まれた部品か」を後から確かめられるようにするためです。
+- **Atelier（IDE／工房）**: 検品室の「部品検査（墨壺）」で、検査結果・
+  マニフェスト・検証結果の JSON を読み込み、仕様一覧と検査結果
+  （合格／不合格／未検証、overall／conformance、署名検証結果）を表示します
+  （段4、goodnasubi/sigil-atelier-desk）。Atelier は署名を再検証せず、
+  `attest.py verify` の結果を表示します。人間の承認境界の置き場としての
+  接続は今後です。
 - **Blender 資産**: 可視化・説明・動画素材には使えますが、製造部品の
   寸法正本にはしません（メッシュ中心で公差を持たないため）。
   生成物を Blender へ渡して見せる一方向連携は将来像です。
