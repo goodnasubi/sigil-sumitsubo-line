@@ -3,8 +3,9 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、段5小段5d（幾何公差と
-名前つき形状要素）まで進んでいます。設計仕様の
+（出所証明とレビュー画面）が完了し、段5小段5e（AP242意味的PMIの
+書き出しと読み戻し照合）まで完了し、段5の完了条件を満たしています
+（5fは段5の延長として未実装）。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
 生成し、書き出した STEP を読み戻して
@@ -48,22 +49,23 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a〜5d完了、5e・5f未実装）** |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了条件達成（5a〜5e完了、5fは延長で未実装）** |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了、段5進行中（5a〜5d完了、5e・5f未実装）。部品型判別子
+**段4完了、段5完了条件達成（5a〜5e完了、5fは延長で未実装）。部品型判別子
 `part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
 板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
 DXF輪郭の書き出しに加えて、版付き材料カタログ（`materials/catalog.json`）
 の参照（密度とK係数表）と、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
-幾何公差（`datums`／`geometric_tolerances`）のモデル上検査も使えます。
-段5の残り（STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
+幾何公差（`datums`／`geometric_tolerances`）のモデル上検査と、
+`pmi` 宣言仕様のAP242意味的PMI書き出し・読み戻し照合も使えます。
+段5の延長である5f（フランジ／シャフト）は未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -143,6 +145,37 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 決定、typesafe-ai判定）。宣言の写しと形状要素の測定は結果JSONに含め、
 段5eのPMI照合へ接続します。
 
+段5eはAP242意味的PMI（正常例は `examples/mounting_bracket_pmi.json`）で、
+部品仕様に任意項目 `pmi`（`{}` でよい。許可キーは `notes`／`graphical`
+のみ）を宣言した仕様だけ、STEPをAP242で書き出します（未決定事項3の
+決定、typesafe-ai判定。宣言なし仕様とアセンブリは従来どおりAP214で、
+仕様に書いていない出力形式変更はしません）。`pmi` 宣言には
+`effects.writes` への `step` 宣言が必須です。ワーカーがOCPを直接使い
+（`write.step.schema=AP242DIS`、`SetDimTolMode`）、宣言寸法・板厚
+（2面間の線形距離寸法）・穴径（穴ごとの直径寸法）・幾何公差
+（平面は1件、穴グループは穴ごとに1件。位置度・同軸度は直径公差域）・
+データム（平面は1件、穴グループは全穴面を持つパターンデータム）・
+材料名と密度（直接宣言またはカタログ解決値。密度は単位なしの比で
+書かれ、単位g/cm³は仕様の規約で補います）・検証特性（体積・重心）を
+書き、`SetGDTMode` で読み戻します。判定器が項目ごとに種類・値・
+許容差・公差域・データム参照の順序・付着面幾何（平面は同一平面、
+円筒は中心と径）を仕様と照合し、項目数で余分なPMIも検出します
+（`scope=stage5e`、必須。不合格なら総合も fail）。許容差は
+`tol_minus` を非負の大きさで渡し、STEPテキストの `TOLERANCE_VALUE`
+の `lower_bound` が `-tol_minus`、`upper_bound` が `tol_plus` である
+ことを別経路でも照合します（OCCT読み戻しは符号を落とすため）。
+書けない項目は未検証と明示し合格と偽りません: 注記自由文
+（`pmi.notes`。正本は仕様JSONに置き段4マニフェストに含めます）と
+図形PMI（`pmi.graphical: true`。意味的PMIのみ書き出し、人が見る
+寸法線・枠は書いていません）の要求、付着面対応の無い寸法id、
+密度未宣言時の材料（0で代用しません）は `scope=stage5e` の
+`unverified` になり総合も未検証になります。図形PMIを書いていないことと、
+他の読み手（NIST STEP File Analyzer等）での解釈が未検証であることは
+`scope=optional` の未検証チェックで毎回明示します（照合はOCCTの
+書き出しと読み戻しの組で行うため、同じ基盤の共通誤りが残ります）。
+アセンブリのAP242往復とアセンブリ内部品へのPMIも未検証です。
+対応範囲の実測表はADR 0006決定7にあります。
+
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
 バックエンドの版（版固定した依存一式の導入版）・検査結果・生成物
 （STEP/STL/DXF）の SHA-256 をマニフェスト（正規化 JSON、時刻を含まない）に
@@ -163,10 +196,13 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 
 ### まだできないこと
 
-- 段5の残り（5e・5f）: STEP AP242 の PMI 書き出し、
-  `round_flange`／`stepped_shaft`。実装はありません（
+- 段5の延長（5f）: `round_flange`／`stepped_shaft`。実装はありません（
   [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
   [調査メモ](docs/stage5-research.md)があります）。
+- AP242 PMIのうち注記自由文と図形PMI（人が見る寸法線・枠）は
+  書き出せません。要求した場合は未検証と表示します。他の読み手での
+  AP242 PMI解釈、アセンブリのAP242往復、アセンブリ内部品へのPMIも
+  未検証です。
 - `l_bracket`／`flat_panel` 以外の形状。`manufacturing.process` が `sheet_metal`
   でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
   座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
@@ -223,6 +259,10 @@ python3 sumitsubo.py examples/sensor_mount_assembly.json --python .venv/bin/pyth
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5d.py
 # 幾何公差の正常仕様（平面度・平行度・直角度・位置度）
 python3 sumitsubo.py examples/mounting_bracket_geometric.json --python .venv/bin/python
+# テスト（段5e: AP242 PMIの項目ごと往復・符号テキスト照合・注記/図形PMI未検証・改変STEP不合格）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5e.py
+# PMI宣言の正常仕様（pmi宣言仕様だけAP242で書き出される）
+python3 sumitsubo.py examples/mounting_bracket_pmi.json --python .venv/bin/python
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -253,9 +293,11 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
 成果物適合判定 `conformance` が入ります。アセンブリ仕様の出力には
 `stage5c` と対・拘束ごとの checks、アセンブリ測定の写し `assembly` が
 入ります（部品単体の適合は `part_conformance: "unverified"`）。
-部品仕様の出力には段5dの `stage5d`、幾何公差の宣言の写し
-（`datums`／`geometric_tolerances`）、名前つき形状要素の測定
-（`named_features`）も入ります。`examples/` には正常な板金ブラケット仕様
+部品仕様の出力には段5dの `stage5d`、段5eの `stage5e`、幾何公差の
+宣言の写し（`datums`／`geometric_tolerances`）、名前つき形状要素の
+測定（`named_features`）、PMI宣言の写し `pmi` と読み戻し項目
+`pmi_readback` も入ります。アセンブリ仕様の出力には
+`stage5e: "unverified"` も入ります。`examples/` には正常な板金ブラケット仕様
 （`mounting_bracket.json`、角原点）、材料カタログ参照の正常仕様
 （`mounting_bracket_catalog.json`）、正常な平板パネル仕様
 （`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、

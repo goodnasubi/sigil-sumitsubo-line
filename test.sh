@@ -42,6 +42,13 @@ echo "$out" | grep -q '"id":"geometric_tolerances","status":"pass"'
 echo "$out" | grep -q '"datums":\[{"id":"A","feature":"base.bottom"}'
 echo "ok: mounting_bracket_geometric (geometric tolerances)"
 
+# PMI宣言の正常系（段5e）: stage1 pass、pmi宣言の写しが残る
+out=$("$checker" examples/mounting_bracket_pmi.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"id":"pmi","status":"pass"'
+echo "$out" | grep -q '"pmi":{}'
+echo "ok: mounting_bracket_pmi (AP242 PMI declaration)"
+
 # 材料カタログ参照（段5b）: --materials で解決し material_catalog/k_factor pass
 out=$("$checker" examples/mounting_bracket_catalog.json --materials materials/catalog.json)
 echo "$out" | grep -q '"stage1":"pass"'
@@ -130,6 +137,9 @@ expect_fail invalid_flat_panel_bend_rule.json part_type
 expect_fail invalid_material_catalog_undeclared.json material_catalog --materials materials/catalog.json
 expect_fail invalid_geometric_position_mismatch.json geometric_tolerances
 expect_fail invalid_geometric_unknown_feature.json geometric_tolerances
+# 段5e: pmi未知キー・step書き出し宣言なし
+expect_fail invalid_pmi_unknown_key.json pmi
+expect_fail invalid_pmi_no_step.json pmi
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write pdf
 expect_fail mounting_bracket.json required_effects --require-read material_data
