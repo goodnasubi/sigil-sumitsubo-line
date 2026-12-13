@@ -2245,6 +2245,10 @@ def cmd_assembly(request_path):
             continue
         else:
             raise ValueError(f"未知のインスタンス kind: {kind!r}")
+        if "ap242" in req:
+            # 元の Location ごと形状を内包し、製品の Location は宣言配置だけにする。
+            # children を持たない葉にして、無名の子への製品名継承・連番化も防ぐ。
+            shape = Compound([shape])
         shape, matrix, translation = apply_placement(shape, inst.get("placement"))
         if "ap242" in req:
             # STEP製品名の文字置換を避ける。外部STEPの参照は対象外。

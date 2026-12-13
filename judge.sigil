@@ -4252,10 +4252,11 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   if ap242 >= 0 || j_has_prefix(schema.clone(), "AP242_") {
     let measured_schema = b_str(&mut b, schema.clone());
     let declared_schema = b_bool(&mut b, ap242 >= 0);
-    if node_kind(&sn, ap242) == 6 && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
+    let ap242_keys = obj_keys(&sn, ap242);
+    if node_kind(&sn, ap242) == 6 && ap242_keys.len() == 0 && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
       add_jcheck(&mut checks, "assembly_ap242", "pass", "stage6c", "STEPのFILE_SCHEMAがap242宣言と一致する", measured_schema, declared_schema);
     } else {
-      add_jcheck(&mut checks, "assembly_ap242", "fail", "stage6c", "ap242・stepの宣言が無いか、AP242の読み戻しを確認できない", measured_schema, declared_schema);
+      add_jcheck(&mut checks, "assembly_ap242", "fail", "stage6c", "ap242が空オブジェクトでないか、stepの宣言が無いか、AP242の読み戻しを確認できない", measured_schema, declared_schema);
     }
     let components = arr_items(&mn, field_idx(&mn, readback, "components"));
     let mut ai = 0;
