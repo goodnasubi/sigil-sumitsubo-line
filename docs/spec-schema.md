@@ -643,14 +643,14 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
 - 締結部品とkeepout箱は占有検査専用です。締結部品の参照・配置は `{}` では往復せず、
   `fasteners:true`（[段6e](#段6e-締結部品のap242往復)）で任意に往復します。
   アセンブリ内部品のPMIは `part_pmi:true`（[段6j](#段6j-アセンブリ内部品のpmi往復)）で任意に往復します。
-  締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
+  締結部品の寸法PMIは段6kで宣言できます。注記自由文、図形PMIの往復は未検証です。
   書き出しと読み戻しは同じOCCTを使い、他の読み手での解釈は未検証です。
   これらの限界は任意の未検証チェックで示します。
 
 ## 段6e 締結部品のAP242往復
 
 `"ap242": {"fasteners": true}` は、段6cの `ap242` 宣言に締結部品の往復を加えます。
-キーは `fasteners` だけで、値は真偽値 `true` に限ります。未知キー・文字列や数値・`false`・
+段6j・6kのフラグも併用できます。各値は真偽値 `true` に限ります。未知キー・文字列や数値・`false`・
 トップレベル `fasteners[]` が無い宣言は段1で不合格です。`{}` は段6cのままで
 締結部品は書き出さず、`ap242_fasteners` は unverified です。AP214のSTEPでは
 往復できず不合格です。正常例は [assembly_ap242_fasteners.json](../examples/assembly_ap242_fasteners.json) です。
@@ -671,7 +671,7 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   ソリッド数1、読み戻した形状が有効（is_valid）。形状だけが局所でずれていたり無効なBRepなら不合格）、`ap242_fastener_translation:<instance>`（各軸0.001 mm）、
   `ap242_fastener_rotation:<instance>`（四元数0.000001、符号反転は許容）。
   宣言にあって読み戻しに無い締結部品、読み戻しに余分な締結部品は `ap242_fasteners` が不合格です。
-- `ap242_fastener_unwritten`（unverified, optional）は、締結部品のPMI・ねじ山・座面・
+- `ap242_fastener_unwritten`（unverified, optional）は、締結部品のPMI（段6kの宣言寸法を除く）・ねじ山・座面・
   六角面・他の読み手での解釈が書き出し・測定の対象外であることを示します。
   `fastener_standard_values`（規格値の正しさ）も未検証のままです。
 
@@ -810,5 +810,28 @@ AP214のSTEPでは往復できず不合格です。正常例は [assembly_ap242_
   - 傾斜度の理論角度（`ap242_part_pmi:<instance>:theoretical_angle:<id>`）、輪郭度の理論形状参照
     （`ap242_part_pmi:<instance>:theoretical_feature:<id>`）、図形PMI未出力（`ap242_part_pmi_graphical`）、
     他の読み手での解釈未検証とデータム名独自規約（`ap242_part_pmi_other_readers`）は
-    `unverified`（`optional`）で明示します。締結部品のPMIも引き続き未検証です。
+    `unverified`（`optional`）で明示します。締結部品の寸法PMIには別途、段6kの宣言が必要です。
 
+
+
+## 段6k 締結部品の寸法PMI往復
+
+[正常例](../examples/assembly_ap242_fastener_pmi.json) のように
+`"ap242": {"fasteners": true, "fastener_pmi": true}` と宣言します。
+`fastener_pmi` は真偽値の `true` のみ有効です。段6eの `fasteners:true`、空でない
+`fasteners[]`、`effects.writes` の `step` が必要です。`part_pmi:true` と併用できます。
+`fastener_pmi` 省略時は従来どおりで、段6kの検査を追加しません。
+
+| occupied.kind | 円筒面の直径 | 平面間の距離 |
+|---|---|---|
+| bolt | `head_diameter_mm`、`shank_diameter_mm` | `head_height_mm`、`shank_length_mm` |
+| nut / washer | `outer_diameter_mm`、`inner_diameter_mm` | `thickness_mm` |
+
+公差を補わず `occupied` の公称値を使います。読み戻した寸法の参照先からインスタンスと面を特定し、
+`ap242_fastener_pmi:<instance>:<項目名>` で宣言と照合します（差の絶対値が 0.000001 mm 以内）。
+項目別検査と総括 `ap242_fastener_pmi` は `scope=stage6k` の必須検査です。
+欠落・余剰・重複・所属不明・値ずれは不合格です。頭部径と軸径が等しいボルトでは
+融合後に境界面が残らず、4項目を分けて付着できないため、各項目と総括を `unverified` とします。
+
+出典なしはそのまま扱います。ねじ山・座面詳細・六角面・規格値の正しさ・注記自由文・図形PMI・
+他の読み手での解釈は `ap242_fastener_unwritten`（`optional`）で未検証と明示します。

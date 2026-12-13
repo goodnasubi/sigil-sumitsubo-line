@@ -4196,6 +4196,83 @@ fn j_rotation_matches(sn: &List<JsonNode>, rotation: Int, mn: &List<JsonNode>, q
   return same || flipped;
 }
 
+fn j_fastener_dims(kind: String) -> List<String>
+  intent "締結部品の占有形状と寸法PMIで照合する項目を列挙する"
+  requires none
+  ensures none
+  effects none
+{
+  let mut dims = empty_strings();
+  if kind == "bolt" {
+    dims.push("shank_diameter_mm");
+    dims.push("shank_length_mm");
+    dims.push("head_diameter_mm");
+    dims.push("head_height_mm");
+  } else {
+    dims.push("outer_diameter_mm");
+    dims.push("inner_diameter_mm");
+    dims.push("thickness_mm");
+  }
+  return dims;
+}
+
+fn j_fastener_pmi(sn: &List<JsonNode>, fasteners: &List<Int>, mn: &List<JsonNode>, pmi: Int, b: &mut List<JsonNode>, checks: &mut List<JCheck>)
+  intent "段6k。読み戻した寸法PMIをインスタンスと付着面に対応する宣言寸法ごとに照合する"
+  requires none
+  ensures none
+  effects none
+{
+  let instances = field_idx(&mn, pmi, "instances");
+  let n = obj_keys(&mn, instances).len();
+  let unknown = field_idx(&mn, pmi, "unassigned");
+  let read_ok = get_bool(&mn, field_idx(&mn, pmi, "read_ok"));
+  let mut ok = read_ok && n == fasteners.len() && is_num(&mn, unknown) && get_num(&mn, unknown) == 0.0;
+  let mut unwritten = false;
+  let mut i = 0;
+  while i < fasteners.len() {
+    let f = int_at(&fasteners, i);
+    let name = get_str(&sn, field_idx(&sn, f, "instance"));
+    let occ = field_idx(&sn, f, "occupied");
+    let kind = get_str(&sn, field_idx(&sn, occ, "kind"));
+    let dims = j_fastener_dims(kind.clone());
+    let measured = field_idx(&mn, instances, name.clone());
+    let merged = kind == "bolt" && num_field(&sn, occ, "head_diameter_mm") == num_field(&sn, occ, "shank_diameter_mm");
+    let count = obj_keys(&mn, measured).len();
+    if node_kind(&mn, measured) != 6 || (!merged && count != dims.len()) || (merged && count != 0) {
+      ok = false;
+    }
+    let mut j = 0;
+    while j < dims.len() {
+      let key = j_str_at(&dims, j);
+      let id = cat3("ap242_fastener_pmi:", name.clone(), cat(":", key.clone()));
+      let m = field_idx(&mn, measured, key.clone());
+      let d = field_idx(&sn, occ, key.clone());
+      let mv = copy_node(&mut b, &mn, m);
+      let dv = copy_node(&mut b, &sn, d);
+      if merged && m < 0 {
+        unwritten = true;
+        add_jcheck(&mut checks, id, "unverified", "stage6k", "頭部径と軸径が等しく融合後に境界面がないため個別の寸法PMIは未検証", mv, dv);
+      } else if read_ok && !merged && is_num(&mn, m) && is_num(&sn, d) && fabs(get_num(&mn, m) - get_num(&sn, d)) <= 0.000001 {
+        add_jcheck(&mut checks, id, "pass", "stage6k", "占有形状の面に付着した寸法PMIが宣言と一致", mv, dv);
+      } else {
+        ok = false;
+        add_jcheck(&mut checks, id, "fail", "stage6k", "寸法PMIの欠落・重複または宣言との不一致", mv, dv);
+      }
+      j = j + 1;
+    }
+    i = i + 1;
+  }
+  let mc = b_int(&mut b, n);
+  let dc = b_int(&mut b, fasteners.len());
+  if !ok {
+    add_jcheck(&mut checks, "ap242_fastener_pmi", "fail", "stage6k", "締結部品の寸法PMIに欠落・余剰・所属不明または不一致がある", mc, dc);
+  } else if unwritten {
+    add_jcheck(&mut checks, "ap242_fastener_pmi", "unverified", "stage6k", "個別の付着面を特定できない寸法がある", mc, dc);
+  } else {
+    add_jcheck(&mut checks, "ap242_fastener_pmi", "pass", "stage6k", "締結部品ごとの占有形状の寸法PMIが宣言と一致", mc, dc);
+  }
+}
+
 fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: &List<Int>, b: &mut List<JsonNode>, checks: &mut List<JCheck>) -> Bool
   intent "段6e。締結部品1件の参照・占有形状・配置・読み戻し実形状を宣言と項目別に照合する"
   requires none
@@ -4238,17 +4315,7 @@ fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: 
   let decl_occ = field_idx(&sn, decl, "occupied");
   let meas_occ = field_idx(&mn, reference, "occupied");
   let kind = get_str(&sn, field_idx(&sn, decl_occ, "kind"));
-  let mut dims = empty_strings();
-  if kind == "bolt" {
-    dims.push("shank_diameter_mm");
-    dims.push("shank_length_mm");
-    dims.push("head_diameter_mm");
-    dims.push("head_height_mm");
-  } else {
-    dims.push("outer_diameter_mm");
-    dims.push("inner_diameter_mm");
-    dims.push("thickness_mm");
-  }
+  let dims = j_fastener_dims(kind.clone());
   let mut occ_ok = node_kind(&mn, meas_occ) == 6 && get_str(&mn, field_idx(&mn, meas_occ, "kind")) == kind.clone() && obj_keys(&mn, meas_occ).len() == dims.len() + 1;
   let mut di = 0;
   while di < dims.len() {
@@ -5355,6 +5422,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   }
   let ap242 = field_idx(&sn, sroot, "ap242");
   let schema = get_str(&mn, field_idx(&mn, readback, "file_schema"));
+  let mut fastener_pmi_ap242 = false;
   let mut part_pmi_ap242 = false;
   if ap242 >= 0 || j_has_prefix(schema.clone(), "AP242_") {
     let measured_schema = b_str(&mut b, schema.clone());
@@ -5373,6 +5441,11 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
         } else {
           ap242_valid = false;
         }
+      } else if kname == "fastener_pmi" {
+        let f = field_idx(&sn, ap242, "fastener_pmi");
+        if node_kind(&sn, f) != 1 || !get_bool(&sn, f) || !get_bool(&sn, field_idx(&sn, ap242, "fasteners")) {
+          ap242_valid = false;
+        }
       } else if kname == "part_pmi" {
         let f = field_idx(&sn, ap242, "part_pmi");
         if node_kind(&sn, f) == 1 && get_bool(&sn, f) {
@@ -5386,6 +5459,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
       aki = aki + 1;
     }
     let fastener_ap242 = ap242_valid && has_fastener_flag;
+    fastener_pmi_ap242 = fastener_ap242 && get_bool(&sn, field_idx(&sn, ap242, "fastener_pmi"));
     part_pmi_ap242 = ap242_valid && has_part_pmi_flag;
     if ap242_valid && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
       add_jcheck(&mut checks, "assembly_ap242", "pass", "stage6c", "STEPのFILE_SCHEMAがap242宣言と一致する", measured_schema, declared_schema);
@@ -5490,7 +5564,12 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
       }
       let unwritten_m = b_null(&mut b);
       let unwritten_d = b_null(&mut b);
-      add_jcheck(&mut checks, "ap242_fastener_unwritten", "unverified", "optional", "締結部品のPMI・ねじ・座面・六角面・他の読み手での解釈は書き出し・測定の対象外で未検証", unwritten_m, unwritten_d);
+      if fastener_pmi_ap242 {
+        j_fastener_pmi(&sn, &fasteners, &mn, field_idx(&mn, readback, "fastener_pmi"), &mut b, &mut checks);
+        add_jcheck(&mut checks, "ap242_fastener_unwritten", "unverified", "optional", "ねじ山・座面詳細・六角面・規格値の正しさ・注記自由文・図形PMI・他の読み手での解釈は未検証", unwritten_m, unwritten_d);
+      } else {
+        add_jcheck(&mut checks, "ap242_fastener_unwritten", "unverified", "optional", "締結部品のPMI・ねじ・座面・六角面・他の読み手での解釈は書き出し・測定の対象外で未検証", unwritten_m, unwritten_d);
+      }
     } else if fasteners.len() > 0 {
       let fastener_value = b_null(&mut b);
       add_jcheck(&mut checks, "ap242_fasteners", "unverified", "optional", "締結部品は占有検査専用。参照と配置のSTEP往復は未検証（ap242.fasteners:true で宣言すると往復を検査する）", fastener_value, b_null(&mut b));
@@ -6081,7 +6160,9 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   add_jcheck(&mut checks, "part_conformance", "unverified", "optional", "部品単体の段2・段3適合はこのアセンブリ実行では未検証（部品仕様は段1検査とハッシュ照合のみ）", pc_measured, pc_declared);
   let pmi_asm_measured = b_null(&mut b);
   let pmi_asm_declared = b_null(&mut b);
-  if part_pmi_ap242 {
+  if fastener_pmi_ap242 {
+    add_jcheck(&mut checks, "pmi", "unverified", "optional", "締結部品の占有寸法は ap242_fastener_pmi で照合。内部品PMIは part_pmi 宣言時のみ照合。注記自由文・図形PMIは未検証", pmi_asm_measured, pmi_asm_declared);
+  } else if part_pmi_ap242 {
     add_jcheck(&mut checks, "pmi", "unverified", "optional", "締結部品のPMI、注記自由文・図形PMIは未検証（アセンブリ内部品の意味的PMIは ap242_part_pmi で照合）", pmi_asm_measured, pmi_asm_declared);
   } else {
     add_jcheck(&mut checks, "pmi", "unverified", "optional", "アセンブリ内部品・締結部品のPMI、注記自由文・図形PMIは未検証", pmi_asm_measured, pmi_asm_declared);
