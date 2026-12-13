@@ -37,7 +37,7 @@
 | `effects.network` | 必須 | 列挙 | 通信の有無。既定は `none` |
 | `effects.machine_send` | 必須 | 真偽 | 製造機への直接送信。真の場合は人間の承認境界が必須（ADR 0001 決定 7） |
 | `datums` | 任意 | 一覧 | データム宣言 `{id, feature}`（段5d、ADR 0006 決定5）。`feature` は型が定める名前つき形状要素（例 `base.bottom`、`hole:mount_holes`） |
-| `geometric_tolerances` | 任意 | 一覧 | 幾何公差宣言 `{id, kind, feature, value_mm, datums, zone}`（段5d）。種類は平面度・平行度・直角度・位置度・同軸度の5種。現物が公差内かは製造後検査の領域で未検証と明示する |
+| `geometric_tolerances` | 任意 | 一覧 | 幾何公差宣言 `{id, kind, feature, value_mm, datums, zone}`（段5d）。種類は平面度・平行度・直角度・位置度・同軸度の5種に、段6fで真直度・真円度・円筒度の形状公差3種を加えた8種。現物が公差内かは製造後検査の領域で未検証と明示する |
 | `pmi` | 任意 | オブジェクト | AP242意味的PMIの明示宣言（段5e、ADR 0006 決定7）。存在自体が宣言で、`{}` でよい。許可キーは `notes`（注記自由文の配列）と `graphical`（図形PMI要求の真偽）のみ。宣言仕様だけSTEPをAP242で書き出し、宣言なしの部品はAP214のまま。`effects.writes` への `step` 宣言が必須。注記・図形PMIは書けず、要求したら未検証 |
 
 規則:
@@ -370,7 +370,9 @@ part mounting_bracket {
 - 種類は ISO 1101 の記号に対応する列挙で、実装範囲は平面度
   （`flatness`、⏥）・平行度（`parallelism`、∥）・直角度
   （`perpendicularity`、⊥）・位置度（`position`、⌖）・同軸度
-  （`coaxiality`、◎）の5種です。それ以外の種類は未対応として段1で
+  （`coaxiality`、◎）の5種に、段6fで真直度（`straightness`、―）・
+  真円度（`circularity`、○）・円筒度（`cylindricity`、⌭）を加えた8種です
+  （[段6f](#段6f-幾何公差の種類拡張)）。それ以外の種類は未対応として段1で
   理由付きで弾きます。平面度にはデータムを宣言できません。平行度・
   直角度・同軸度にはデータムがちょうど1つ、位置度には1〜3つ必要です。
   平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴・軸要素、
@@ -429,7 +431,7 @@ part mounting_bracket {
   `width`: `panel.edge_y0`–`panel.edge_y1`、板厚:
   `panel.bottom`–`panel.top`。切削型の付着対応と段径PMIの限界値等価形は
   段5f節）、穴径（穴グループごとに各中心の
-  円筒面へ直径寸法1件）、幾何公差5種（付着先が平面なら1件、
+  円筒面へ直径寸法1件）、幾何公差（段6fの形状公差3種を含む。付着先が平面なら1件、
   穴グループなら穴ごとに1件。位置度・同軸度は直径公差域、
   データム参照は宣言順）、データム（平面は1件、穴グループは全穴面を
   持つパターンデータム1件）、材料名と密度（直接宣言または材料
@@ -668,6 +670,27 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
 - `ap242_fastener_unwritten`（unverified, optional）は、締結部品のPMI・ねじ山・座面・
   六角面・他の読み手での解釈が書き出し・測定の対象外であることを示します。
   `fastener_standard_values`（規格値の正しさ）も未検証のままです。
+
+## 段6f 幾何公差の種類拡張
+
+`geometric_tolerances[]` の `kind` に `straightness`（真直度）・`circularity`（真円度）・
+`cylindricity`（円筒度）を加えます。形は既存と同じ `{id, kind, feature, value_mm}` で、
+正常例は [stepped_shaft_form_tolerances.json](../examples/stepped_shaft_form_tolerances.json) です。
+
+- 形状公差なのでデータムは宣言できません（`datums` を書くと段1と判定で理由付きの不合格）。
+  `zone` も宣言できません。`value_mm` は正の数値です。
+- 付着先は円筒形状の名前つき形状要素（`hole:<穴id>`・`shaft:<段id>`・`flange.outer`・
+  `spacer.outer`）に限ります。平面（`shaft.face0` など）や存在しない要素は理由付きで不合格です。
+- 段1の宣言検査と判定のモデル上検査（`geometric_tolerance:<id>`）は既存5種と同じ形です。
+  判定は測定した形状要素が円筒（穴群）であることと、円筒の軸が実形状から特定できることを確かめます。
+  宣言の写しは結果JSONの `geometric_tolerances` に含まれます。
+- `pmi` 宣言があるとき（AP242）は、STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・
+  `CYLINDRICITY_TOLERANCE` として書き出して読み戻し、`pmi_geometric_tolerance:<id>` が
+  種類・値・公差域・データム参照・付着面を照合します（改変STEPは不合格）。`pmi` が無ければ
+  AP214のままで、PMIは書かず、モデル上検査だけを行います。
+- 現物が公差内かは製造後検査の領域で、`geometric_tolerance_physical`（unverified, optional）が
+  引き続き未検証と示します。傾斜度・対称度・振れ・輪郭度は未対応で、段1が「未対応の種類」として
+  弾きます。
 
 ## 段6d ナットとワッシャー
 

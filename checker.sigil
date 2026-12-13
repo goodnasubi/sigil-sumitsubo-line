@@ -15,7 +15,7 @@ module checker
 // だけ使う（未決定事項4の決定）。範囲外・宣言なしのKは unverified とする。
 // 段5d: datums / geometric_tolerances（幾何公差）の宣言検査。付着先は
 // 型が定める名前つき形状要素（base.bottom 等、穴は hole:<穴id>）で指し、
-// 種類は平面度・平行度・直角度・位置度・同軸度の5種。付着先とデータムの
+// 種類は平面度・平行度・直角度・位置度・同軸度の5種（段6fで真直度・真円度・円筒度を追加）。付着先とデータムの
 // 種類適合、データム定義、公差値、位置度と holes[].position_tol_mm の
 // 等価（value_mm = 2×position_tol_mm、未決定事項6の決定）を段1で弾く。
 // 公称幾何関係の矛盾と現物公差の扱いは judge.sigil（段5d）が担う。
@@ -3260,7 +3260,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // datums / geometric_tolerances（段5d、ADR 0006 決定5）。
   // 付着先は型が定める名前つき形状要素で指す。種類は平面度・平行度・
-  // 直角度・位置度・同軸度の5種（それ以外は未対応として弾く）。
+  // 直角度・位置度・同軸度の5種と、段6fの真直度・真円度・円筒度（それ以外は未対応として弾く）。
   let datums_idx = field_idx(&nodes, root, "datums");
   let geo_idx = field_idx(&nodes, root, "geometric_tolerances");
   let mut geo_problems = empty_strings();
@@ -3358,9 +3358,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           } else {
             geo_tol_keys.push(tol_key);
           }
-          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality";
+          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity";
           if !known_kind {
-            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality）"))));
+            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity）"))));
           }
           // 公差値
           let value_idx = field_idx(&nodes, item, "value_mm");
@@ -3386,6 +3386,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
             }
             if (gkind == "position" || gkind == "coaxiality") && fkind != "hole" {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の付着先は穴（hole:<穴id>）でなければならない: ", gfeature.clone())));
+            }
+            if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind != "hole" {
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の付着先は円筒形状（穴・段・外周）でなければならない: ", gfeature.clone())));
             }
           }
           // 公差域の形: 位置度・同軸度は直径公差域を明示する
@@ -3423,6 +3426,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           if known_kind {
             if gkind == "flatness" && ref_ids.len() != 0 {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（平面度）にはデータムを宣言できない"));
+            }
+            if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && ref_ids.len() != 0 {
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（真直度・真円度・円筒度の形状公差）にはデータムを宣言できない"));
             }
             if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality") && ref_ids.len() != 1 {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " にはデータムがちょうど1つ必要"));

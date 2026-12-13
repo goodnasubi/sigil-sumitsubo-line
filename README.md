@@ -7,7 +7,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
 段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復、
-段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復を実装しました。設計仕様の
+段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -173,6 +173,11 @@ AP242へ書き出して読み戻し、項目ごとに宣言と照合します
 `"ap242": {}` のままでは従来どおり締結部品は書き出さず、未検証と表示します。
 規格品の生成や規格値の正しさの検証は行いません。
 
+段6f は幾何公差に真直度・真円度・円筒度の形状公差を加えます（データム不要、付着先は円筒形状の名前つき形状要素、
+AP242 PMI宣言時は書き出しと読み戻し照合。正常例は
+[examples/stepped_shaft_form_tolerances.json](examples/stepped_shaft_form_tolerances.json)、
+[仕様](docs/spec-schema.md#段6f-幾何公差の種類拡張)）。現物が公差内かは製造後検査の領域で未検証です。
+
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
 `examples/mounting_bracket_geometric.json`、
 `examples/round_flange.json`、`examples/stepped_shaft.json`）で、
@@ -183,7 +188,7 @@ AP242へ書き出して読み戻し、項目ごとに宣言と照合します
 直角度のデータムは平面だけでなく軸（穴・段・外周）も許し、
 シャフト端面の直角度（データムは段の軸）と段どうしの同軸度を
 公称関係まで含めて検査します。種類は ISO 1101 に対応する
-平面度・平行度・直角度・位置度・同軸度の5種で、それ以外は未対応として
+平面度・平行度・直角度・位置度・同軸度の5種（段6fで真直度・真円度・円筒度の形状公差3種を追加）で、それ以外は未対応として
 段1で弾きます。段1チェッカが付着先・データムの存在と種類適合、
 データム定義、公差値、位置度・同軸度の直径公差域の明示、位置度と
 `holes[].position_tol_mm` の等価（`value_mm = 2×position_tol_mm`、
@@ -273,7 +278,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
   弾きます。
 - 曲面どうしの接触面積の測定。接触面積は平面どうしの接触で測ります
   （自由形状の外部STEP keepout 自体は段5cで使えます）。
-- 平面度・平行度・直角度・位置度・同軸度以外の幾何公差（真直度・真円度・円筒度・傾斜度・対称度・振れ・輪郭度）。現物が幾何公差内かどうかの検査（製造後検査の領域で、未検証と明示します）。
+- 平面度・平行度・直角度・位置度・同軸度・真直度・真円度・円筒度以外の幾何公差（傾斜度・対称度・振れ・輪郭度）。現物が幾何公差内かどうかの検査（製造後検査の領域で、未検証と明示します）。
 - 通信や製造機への直接送信を宣言した設計の実行。人間の承認境界はまだ無く、
   `effects.network` が `none` でない、または `effects.machine_send` が
   `false` でない仕様は生成へ進みません。
@@ -339,6 +344,8 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6c.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6d.py
 # 段6e の締結部品参照・配置のAP242往復
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6e.py
+# 段6f の幾何公差の種類拡張（真直度・真円度・円筒度）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6f.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python

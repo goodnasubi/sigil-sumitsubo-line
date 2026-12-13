@@ -2555,18 +2555,21 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       let gfeature = get_str(&sn, field_idx(&sn, tol, "feature"));
       let gvalue = num_field(&sn, tol, "value_mm");
       let mut problems = empty_strings();
-      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality";
+      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity";
       if gid == "" {
         problems.push("geometric_tolerances に id が無いか空の要素がある");
       }
       if !known_kind {
-        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality）")));
+        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity）")));
       }
       if !is_num(&sn, field_idx(&sn, tol, "value_mm")) || gvalue <= 0.0 {
         problems.push("value_mm は正の数値でなければならない");
       }
       if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
         problems.push("zone: diameter（直径公差域）の明示が必要");
+      }
+      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && field_idx(&sn, tol, "zone") >= 0 {
+        problems.push("zone は位置度・同軸度専用であり、形状公差（真直度・真円度・円筒度）には宣言できない");
       }
       let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids, &step_ids);
       if fkind == "" {
@@ -2577,6 +2580,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         }
         if (gkind == "position" || gkind == "coaxiality") && fkind != "hole" {
           problems.push(cat("付着先は穴（hole:<穴id>）でなければならない: ", gfeature.clone()));
+        }
+        if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind != "hole" {
+          problems.push(cat("付着先は円筒形状（穴・段・外周）でなければならない: ", gfeature.clone()));
         }
       }
       // 位置度と position_tol_mm の等価（未決定事項6の決定）
@@ -2635,6 +2641,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if known_kind {
         if gkind == "flatness" && ref_items.len() != 0 {
           problems.push("平面度にはデータムを宣言できない");
+        }
+        if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && ref_items.len() != 0 {
+          problems.push("真直度・真円度・円筒度の形状公差にはデータムを宣言できない");
         }
         if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality") && ref_items.len() != 1 {
           problems.push("データムがちょうど1つ必要");
@@ -2850,6 +2859,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
               }
               hi4 = hi4 + 1;
             }
+          }
+          if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind == "hole" && f_axes.len() == 0 {
+            problems.push("付着先の円筒の軸を実形状から特定できなかった");
           }
           if gkind == "coaxiality" && fkind == "hole" && datum_meas_nodes.len() == 1 {
             let dm = int_at(&datum_meas_nodes, 0);
