@@ -97,6 +97,23 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 具体形は [ADR 0005](docs/decisions/0005-stage4-provenance-manifest.md) に
 記録しています。秘密鍵はリポジトリに置かず、試験用の鍵は試験の中で作ります。
 
+### まだできないこと
+
+- 段5の部品ライブラリ、複数部品のアセンブリと部品間干渉検査、
+  STEP AP242 の PMI 書き出し。実装はありません（設計調査の
+  [ADR 0006 草案](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
+  [調査メモ](docs/stage5-research.md)があるだけです）。
+- 板金 L 字ブラケット以外の形状。`manufacturing.process` が `sheet_metal`
+  でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
+  座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
+  弾きます。
+- 自由形状の keepout（外部形状参照）。干渉検査の相手は仕様に書いた軸平行の箱
+  （`keepout_box_mm`）だけです。
+- 幾何公差（直角度・平行度など）の表し方と検査（ADR 0004 未決定事項3）。
+- 通信や製造機への直接送信を宣言した設計の実行。人間の承認境界はまだ無く、
+  `effects.network` が `none` でない、または `effects.machine_send` が
+  `false` でない仕様は生成へ進みません。
+
 ## 使い方
 
 Sigil 処理系（`sigil`）と、build123d 入りの Python が必要です。
