@@ -17,7 +17,30 @@ echo "$out" | grep -q '"stage1":"pass"'
 echo "$out" | grep -q '"overall":"unverified"'
 echo "$out" | grep -q '"conformance":"unverified"'
 echo "$out" | grep -q '"name":"mounting_bracket"'
+# 出力 spec に宣言仕様が完全な形で含まれる（要約で欠けていた項目を含む）
+echo "$out" | grep -q '"spec":{"name":"mounting_bracket"'
+echo "$out" | grep -q '"units":{"length":"mm","mass":"g","density":"g/cm3","volume":"cm3"}'
+echo "$out" | grep -q '"coordinate_system":{"origin":"base_flange_corner","origin_convention":"corner","axes":{"x":"length","y":"width","z":"height"}}'
+echo "$out" | grep -q '"mass_max_g":60'
+echo "$out" | grep -q '"volume_max_cm3":20'
+echo "$out" | grep -q '"clearance":{"keepout_ref":"adjacent_part","min_gap_mm":1.0}'
+echo "$out" | grep -q '"manufacturing":{"process":"sheet_metal","rules":{"bend_radius_min_mm":3.0,"bend_radius_min_vs_thickness":">= material.thickness","hole_diameter_min_mm":3.0,"flange_min_mm":10.0}}'
 echo "ok: mounting_bracket"
+
+# 原点が中心の正常系: 負座標の穴を弾かず、範囲・端距離検査は unverified 表示
+out=$("$checker" examples/center_origin_bracket.json)
+echo "$out" | grep -q '"id":"holes","status":"unverified"'
+echo "$out" | grep -q '原点が角である規約が確認できないため'
+echo "$out" | grep -q '"stage1":"unverified"'
+echo "$out" | grep -q '"overall":"unverified"'
+echo "$out" | grep -q '"origin_convention":"center"'
+echo "$out" | grep -q '"centers_mm":\[\[-30,-10\]'
+if echo "$out" | grep -q '"status":"fail"'; then
+  echo "NG: center_origin_bracket に fail がある"
+  echo "$out"
+  exit 1
+fi
+echo "ok: center_origin_bracket"
 
 # 壊した系: 終了1で、想定 check id が fail
 expect_fail() {
@@ -66,6 +89,7 @@ expect_fail invalid_clearance_min_gap.json clearance
 expect_fail invalid_hole_outside.json holes
 expect_fail invalid_hole_edge_distance.json holes
 expect_fail invalid_hole_crossing_edge.json holes
+expect_fail invalid_origin_convention.json required_fields
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write dxf
 expect_fail mounting_bracket.json required_effects --require-read material_data

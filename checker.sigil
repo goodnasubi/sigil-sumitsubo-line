@@ -59,6 +59,7 @@ pub struct Summary {
   writes: List<WriteDecl>,
   network: String,
   machine_send: Bool,
+  src_root: Int,
   src_material: Int,
   src_envelope: Int,
   src_dimensions: Int,
@@ -126,6 +127,28 @@ fn contains_str(xs: &List<String>, s: String) -> Bool
     i = i + 1;
   }
   return false;
+}
+
+fn has_suffix(s: String, suffix: String) -> Bool
+  intent "文字列が指定の接尾辞で終わるか"
+  requires none
+  ensures none
+  effects none
+{
+  let bytes = s.as_bytes();
+  let suffix_bytes = suffix.as_bytes();
+  if bytes.byte_len() < suffix_bytes.byte_len() {
+    return false;
+  }
+  let offset = bytes.byte_len() - suffix_bytes.byte_len();
+  let mut i = 0;
+  while i < suffix_bytes.byte_len() {
+    if bytes.get(offset + i).unwrap_or(0) != suffix_bytes.get(i).unwrap_or(0) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
 }
 
 fn join_problems(problems: &List<String>) -> String
@@ -549,6 +572,15 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   effects none
 {
   let mut b = List.new();
+  // 宣言仕様の完全な写し。units・coordinate_system・mass_max_g・
+  // volume_max_cm3・clearance・manufacturing を含め、入力宣言の全項目を
+  // spec に残す（要約項目だけでは異なる宣言が同一レポートになり得るため）。
+  let mut spec_i = 0;
+  if s.src_root >= 0 {
+    spec_i = copy_node(&mut b, &nodes, s.src_root);
+  } else {
+    spec_i = b_null(&mut b);
+  }
   let name_i = b_str(&mut b, s.name.clone());
   let version_i = b_str(&mut b, s.version.clone());
   // material
@@ -705,6 +737,7 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   let conf_i = b_str(&mut b, conformance);
   let conf_reason_i = b_str(&mut b, conformance_reason);
   let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("spec", spec_i));
   root_fields.push(JsonField.new("name", name_i));
   root_fields.push(JsonField.new("version", version_i));
   root_fields.push(JsonField.new("material", material_i));
@@ -741,7 +774,7 @@ fn empty_summary() -> Summary
   ensures none
   effects none
 {
-  return Summary { name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
+  return Summary { name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_root: -1, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
 }
 
 fn simple_output(id: String, reason: String) -> Output
@@ -919,6 +952,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   let mut checks = List.new();
   add_check(&mut checks, "json_parse", "pass", "stage1", "JSONとして読めた");
   let mut summary = empty_summary();
+  summary.src_root = root;
   let mut type_problems = empty_strings();
   let mut required_problems = empty_strings();
   let mut unknown_problems = empty_strings();
@@ -1015,6 +1049,15 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   }
 
   // coordinate_system
+  // 穴中心の範囲・端距離・板端跨ぎ検査は、原点が角である規約が明示された
+  // 場合に限る。envelope_mm は外形の上限の箱であり、部品が
+  // [0, x_max] × [0, y_max] を占めることは意味しないため、原点が中心等の
+  // 宣言では負座標の穴も正常であり得る。規約の判定は
+  // docs/spec-schema.md §4 に定める（origin_convention が正本で、未指定時は
+  // §4 例との互換のため origin が corner / _corner で終わる場合だけ角原点）。
+  let mut origin_name = "";
+  let mut origin_convention = "";
+  let mut corner_origin = false;
   let coord_idx = field_idx(&nodes, root, "coordinate_system");
   if coord_idx >= 0 {
     if node_kind(&nodes, coord_idx) != 6 {
@@ -1022,11 +1065,27 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     } else {
       let mut allowed = empty_strings();
       allowed.push("origin");
+      allowed.push("origin_convention");
       allowed.push("axes");
       check_unknown(&nodes, coord_idx, &allowed, "coordinate_system", &mut unknown_problems);
-      let origin = expect_string(&nodes, coord_idx, "origin", "coordinate_system", &mut type_problems);
-      if origin == "" {
+      origin_name = expect_string(&nodes, coord_idx, "origin", "coordinate_system", &mut type_problems);
+      if origin_name == "" {
         required_problems.push("coordinate_system.origin が無いか空");
+      }
+      let convention_idx = field_idx(&nodes, coord_idx, "origin_convention");
+      if convention_idx >= 0 {
+        if node_kind(&nodes, convention_idx) == 4 {
+          origin_convention = get_str(&nodes, convention_idx);
+          if origin_convention == "corner" {
+            corner_origin = true;
+          } else if origin_convention != "center" && origin_convention != "other" {
+            required_problems.push(cat("coordinate_system.origin_convention は corner/center/other のいずれかでなければならない: ", origin_convention.clone()));
+          }
+        } else {
+          let _ = expect_string(&nodes, coord_idx, "origin_convention", "coordinate_system", &mut type_problems);
+        }
+      } else if origin_name == "corner" || has_suffix(origin_name.clone(), "_corner") {
+        corner_origin = true;
       }
       let axes_idx = field_idx(&nodes, coord_idx, "axes");
       if axes_idx < 0 {
@@ -1198,6 +1257,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   let holes_idx = field_idx(&nodes, root, "holes");
   summary.src_holes = holes_idx;
   let mut hole_problems = empty_strings();
+  let mut hole_center_total = 0;
   let mut hole_ids = empty_strings();
   // 穴径の下限（製造規則との照合用に保持）
   let mut hole_dia_lowers = List.new();
@@ -1258,6 +1318,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           } else {
             let centers = arr_items(&nodes, centers_idx);
             center_count = centers.len();
+            hole_center_total = hole_center_total + center_count;
             if centers.len() == 0 {
               hole_problems.push(cat("holes ", cat(id.clone(), " の centers_mm が空")));
             }
@@ -1272,7 +1333,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
                 let y_idx = int_at(&pair, 1);
                 if !is_num(&nodes, x_idx) || !is_num(&nodes, y_idx) {
                   type_problems.push("holes[].centers_mm の座標は数値でなければならない");
-                } else if summary.has_envelope {
+                } else if corner_origin && summary.has_envelope {
+                  // 角原点規約の場合だけ、部品は [0, x_max] × [0, y_max] を
+                  // 占めるものとして範囲・端距離・板端跨ぎを検査する。
                   let x = get_num(&nodes, x_idx);
                   let y = get_num(&nodes, y_idx);
                   if x < 0.0 || x > summary.env_x || y < 0.0 || y > summary.env_y {
@@ -1605,8 +1668,18 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   finish_check(&mut checks, "dimensions", "stage1", &dim_problems, "寸法一覧に問題は無い");
   if holes_idx < 0 {
     add_check(&mut checks, "holes", "unverified", "optional", "holes 未指定のため穴の検査は未検証");
+  } else if hole_problems.len() > 0 {
+    finish_check(&mut checks, "holes", "stage1", &hole_problems, "");
+  } else if hole_center_total > 0 && !corner_origin {
+    let mut convention_label = origin_convention.clone();
+    if convention_label == "" {
+      convention_label = "未指定";
+    }
+    add_check(&mut checks, "holes", "unverified", "stage1", cat3("原点が角である規約が確認できないため、穴中心の範囲・端距離・板端跨ぎ検査は未検証（envelope_mm は外形上限であり部品の配置範囲ではない。origin=", cat3(origin_name.clone(), ", origin_convention=", convention_label), "）"));
+  } else if hole_center_total > 0 && !summary.has_envelope {
+    add_check(&mut checks, "holes", "unverified", "stage1", "envelope_mm が読めないため、穴中心の範囲・端距離・板端跨ぎ検査は未検証");
   } else {
-    finish_check(&mut checks, "holes", "stage1", &hole_problems, "穴の位置・端距離に問題は無い");
+    add_check(&mut checks, "holes", "pass", "stage1", "穴の位置・端距離に問題は無い");
   }
   if clearance_idx < 0 {
     add_check(&mut checks, "clearance", "unverified", "optional", "clearance 未指定のため干渉条件は未検証");

@@ -4,6 +4,7 @@
   "units": { "length": "mm", "mass": "g", "density": "g/cm3", "volume": "cm3" },
   "coordinate_system": {
     "origin": "base_flange_corner",
+    "origin_convention": "corner",
     "axes": { "x": "length", "y": "width", "z": "height" }
   },
   "material": {

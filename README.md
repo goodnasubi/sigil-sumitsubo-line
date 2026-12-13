@@ -47,8 +47,13 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
 材料未指定・効果未宣言・公差矛盾・単位混在・製造規則の関係制約違反などを
-理由付きで弾き、仕様一覧の要約と検査結果（合格／不合格／未検証）を
-機械可読 JSON で出します。幾何が要る検査（干渉・質量・体積の実測照合）は
+理由付きで弾き、宣言仕様の完全な写し（`spec`）と検査結果
+（合格／不合格／未検証）を機械可読 JSON で出します。穴中心の範囲・
+端距離・板端跨ぎ検査は、原点が角である規約
+（`coordinate_system.origin_convention: "corner"` 等、詳細は
+[docs/spec-schema.md](docs/spec-schema.md) §4）が明示された場合に限り行い、
+原点が中心等の場合や規約が判定できない場合は未検証と明示します。
+幾何が要る検査（干渉・質量・体積の実測照合）は
 未検証と表示し、成果物適合判定（conformance）は段1では未検証です。
 
 ## 使い方
@@ -69,10 +74,13 @@ sigil build --raw-argv checker.sigil main -o checker
 sh test.sh
 ```
 
-出力 JSON には、仕様一覧の要約（name／version／material／envelope_mm／
-dimensions／holes／effects）、検査一覧 `checks`（id／status／scope／reason）、
+出力 JSON には、入力宣言の完全な写し `spec`（units／coordinate_system／
+mass_max_g／volume_max_cm3／clearance／manufacturing を含む全項目）、
+仕様一覧の要約（name／version／material／envelope_mm／dimensions／holes／
+effects）、検査一覧 `checks`（id／status／scope／reason）、
 段1必須集合の判定 `stage1`、総合判定 `overall`、成果物適合判定
-`conformance` が入ります。`examples/` には正常な板金ブラケット仕様1件と、
+`conformance` が入ります。`examples/` には正常な板金ブラケット仕様
+（角原点）1件、原点が中心で負座標の穴を持つ正常仕様1件と、
 意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
 
 ## Sigil 一族での位置づけ
