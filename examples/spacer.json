@@ -1,0 +1,142 @@
+{
+  "name": "spacer",
+  "part_type": "spacer",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "mass": "g",
+    "density": "g/cm3",
+    "volume": "cm3"
+  },
+  "coordinate_system": {
+    "origin": "spacer_bbox_corner",
+    "origin_convention": "corner",
+    "axes": {
+      "x": "length",
+      "y": "width",
+      "z": "height"
+    }
+  },
+  "material": {
+    "name": "aluminum_5052",
+    "density_g_cm3": 2.68
+  },
+  "mass_max_g": 30,
+  "volume_max_cm3": 10,
+  "envelope_mm": {
+    "x_max": 24,
+    "y_max": 24,
+    "z_max": 15
+  },
+  "dimensions": [
+    {
+      "id": "outer_diameter",
+      "nominal_mm": 24,
+      "tol_plus_mm": 0.1,
+      "tol_minus_mm": 0.1
+    },
+    {
+      "id": "inner_diameter",
+      "nominal_mm": 8.4,
+      "tol_plus_mm": 0.1,
+      "tol_minus_mm": 0.0
+    },
+    {
+      "id": "length",
+      "nominal_mm": 15,
+      "tol_plus_mm": 0.1,
+      "tol_minus_mm": 0.1
+    }
+  ],
+  "holes": [
+    {
+      "id": "bore",
+      "centers_mm": [
+        [
+          12,
+          12
+        ]
+      ],
+      "diameter_mm": {
+        "nominal": 8.4,
+        "tol_plus": 0.1,
+        "tol_minus": 0.0
+      },
+      "position_tol_mm": 0.1,
+      "edge_distance_min_mm": 5
+    }
+  ],
+  "clearance": {
+    "keepout_ref": "adjacent_part",
+    "keepout_box_mm": {
+      "min_mm": [
+        0,
+        0,
+        20
+      ],
+      "max_mm": [
+        24,
+        24,
+        30
+      ]
+    },
+    "min_gap_mm": 1.0
+  },
+  "manufacturing": {
+    "process": "machining",
+    "rules": {
+      "hole_diameter_min_mm": 3.0,
+      "wall_min_mm": 2.0
+    }
+  },
+  "effects": {
+    "reads": [
+      "spec"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  },
+  "datums": [
+    {
+      "id": "A",
+      "feature": "spacer.bottom"
+    }
+  ],
+  "geometric_tolerances": [
+    {
+      "id": "bottom_flatness",
+      "kind": "flatness",
+      "feature": "spacer.bottom",
+      "value_mm": 0.05
+    },
+    {
+      "id": "top_parallelism",
+      "kind": "parallelism",
+      "feature": "spacer.top",
+      "value_mm": 0.1,
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "bore_perpendicularity",
+      "kind": "perpendicularity",
+      "feature": "hole:bore",
+      "value_mm": 0.1,
+      "datums": [
+        "A"
+      ]
+    }
+  ],
+  "pmi": {}
+}

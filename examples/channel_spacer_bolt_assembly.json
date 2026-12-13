@@ -1,0 +1,167 @@
+{
+  "schema": "sumitsubo-assembly-v1",
+  "name": "channel_spacer_bolt",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "angle": "deg"
+  },
+  "parts": [
+    {
+      "instance": "channel",
+      "spec": {
+        "path": "u_channel.json",
+        "name": "u_channel",
+        "version": "0.1.0",
+        "sha256": "0bba91611319c65dba72dfbbd26e876be3dfdd1a3f66c7f43e06d3df6702ce03"
+      },
+      "placement": {
+        "translation_mm": [
+          0,
+          0,
+          0
+        ],
+        "rotation": {
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "angle_deg": 0
+        }
+      }
+    },
+    {
+      "instance": "spacer",
+      "spec": {
+        "path": "spacer.json",
+        "name": "spacer",
+        "version": "0.1.0",
+        "sha256": "14210e30ea9c9b795415abfc7eac36fff7354593ffa11b2e413cac305ec6222e"
+      },
+      "placement": {
+        "translation_mm": [
+          3,
+          8,
+          2
+        ],
+        "rotation": {
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "angle_deg": 0
+        }
+      }
+    }
+  ],
+  "fasteners": [
+    {
+      "instance": "bolt",
+      "standard": "ISO 4762",
+      "designation": "M4x20",
+      "source": "出典なし（頭部径7mm・頭部高さ4mm・軸径4mm・呼び長さ20mmは宣言値であり、規格表との一致は確認していない。頭部を底板の下面に当て、軸を上向きに通す）",
+      "occupied": {
+        "kind": "bolt",
+        "shank_diameter_mm": 4,
+        "shank_length_mm": 20,
+        "head_diameter_mm": 7,
+        "head_height_mm": 4
+      },
+      "placement": {
+        "translation_mm": [
+          15,
+          20,
+          0
+        ],
+        "rotation": {
+          "axis": [
+            1,
+            0,
+            0
+          ],
+          "angle_deg": 180
+        }
+      }
+    }
+  ],
+  "interference": {
+    "min_gap_mm": 1.0,
+    "contact_allowed": [
+      {
+        "pair": [
+          "channel",
+          "spacer"
+        ],
+        "min_contact_area_mm2": 300,
+        "contact_normal": [
+          0,
+          0,
+          1
+        ],
+        "contact_normal_tol_deg": 1
+      },
+      {
+        "pair": [
+          "channel",
+          "bolt"
+        ],
+        "min_contact_area_mm2": 15,
+        "contact_normal": [
+          0,
+          0,
+          -1
+        ],
+        "contact_normal_tol_deg": 1
+      }
+    ]
+  },
+  "constraints": [
+    {
+      "id": "spacer_on_channel",
+      "kind": "face_contact",
+      "a": "channel",
+      "b": "spacer",
+      "tol_mm": 0.01
+    },
+    {
+      "id": "hole_bore_coaxial",
+      "kind": "coaxial",
+      "a": {
+        "instance": "channel",
+        "center_mm": [
+          15,
+          20
+        ]
+      },
+      "b": {
+        "instance": "spacer",
+        "center_mm": [
+          12,
+          12
+        ]
+      },
+      "tol_mm": 0.01,
+      "tol_deg": 0.1
+    }
+  ],
+  "effects": {
+    "reads": [
+      "spec",
+      "parts"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  }
+}

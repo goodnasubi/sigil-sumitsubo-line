@@ -1,0 +1,187 @@
+{
+  "name": "u_channel",
+  "part_type": "u_channel",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "mass": "g",
+    "density": "g/cm3",
+    "volume": "cm3"
+  },
+  "coordinate_system": {
+    "origin": "channel_base_corner",
+    "origin_convention": "corner",
+    "axes": {
+      "x": "length",
+      "y": "width",
+      "z": "height"
+    }
+  },
+  "material": {
+    "name": "aluminum_5052",
+    "thickness_mm": {
+      "nominal": 2.0,
+      "tol_plus": 0.1,
+      "tol_minus": 0.1
+    },
+    "density_g_cm3": 2.68
+  },
+  "mass_max_g": 80,
+  "volume_max_cm3": 30,
+  "envelope_mm": {
+    "x_max": 80,
+    "y_max": 40,
+    "z_max": 25
+  },
+  "dimensions": [
+    {
+      "id": "length",
+      "nominal_mm": 80,
+      "tol_plus_mm": 0.0,
+      "tol_minus_mm": 0.5
+    },
+    {
+      "id": "bottom_width",
+      "nominal_mm": 40,
+      "tol_plus_mm": 0.5,
+      "tol_minus_mm": 0.5
+    },
+    {
+      "id": "wall_height",
+      "nominal_mm": 25,
+      "tol_plus_mm": 0.5,
+      "tol_minus_mm": 0.5
+    }
+  ],
+  "holes": [
+    {
+      "id": "mount_holes",
+      "centers_mm": [
+        [
+          15,
+          20
+        ],
+        [
+          65,
+          20
+        ]
+      ],
+      "diameter_mm": {
+        "nominal": 4.5,
+        "tol_plus": 0.1,
+        "tol_minus": 0.1
+      },
+      "position_tol_mm": 0.2,
+      "edge_distance_min_mm": 6
+    }
+  ],
+  "clearance": {
+    "keepout_ref": "adjacent_part",
+    "keepout_box_mm": {
+      "min_mm": [
+        0,
+        0,
+        40
+      ],
+      "max_mm": [
+        80,
+        40,
+        60
+      ]
+    },
+    "min_gap_mm": 1.0
+  },
+  "manufacturing": {
+    "process": "sheet_metal",
+    "rules": {
+      "bend_radius_min_mm": 2.0,
+      "bend_radius_min_vs_thickness": ">= material.thickness",
+      "hole_diameter_min_mm": 3.0,
+      "flange_min_mm": 10.0,
+      "wall_min_mm": 1.5
+    }
+  },
+  "effects": {
+    "reads": [
+      "spec"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      },
+      {
+        "format": "dxf",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  },
+  "datums": [
+    {
+      "id": "A",
+      "feature": "base.bottom"
+    },
+    {
+      "id": "B",
+      "feature": "end.x0"
+    },
+    {
+      "id": "C",
+      "feature": "wall_a.outer"
+    }
+  ],
+  "geometric_tolerances": [
+    {
+      "id": "base_flatness",
+      "kind": "flatness",
+      "feature": "base.bottom",
+      "value_mm": 0.05
+    },
+    {
+      "id": "base_top_parallelism",
+      "kind": "parallelism",
+      "feature": "base.top",
+      "value_mm": 0.1,
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "wall_a_perpendicularity",
+      "kind": "perpendicularity",
+      "feature": "wall_a.inner",
+      "value_mm": 0.1,
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "wall_b_perpendicularity",
+      "kind": "perpendicularity",
+      "feature": "wall_b.inner",
+      "value_mm": 0.1,
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "hole_position",
+      "kind": "position",
+      "feature": "hole:mount_holes",
+      "value_mm": 0.4,
+      "zone": "diameter",
+      "datums": [
+        "A",
+        "B",
+        "C"
+      ]
+    }
+  ],
+  "pmi": {}
+}

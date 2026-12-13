@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sumitsubo 段2・段3・段5b・段5c・段5d・段5e・段5f 駆動 CLI（薄い駆動部）。
 
-仕様 JSON（part_type: l_bracket / flat_panel / round_flange /
+仕様 JSON（part_type: l_bracket / flat_panel / u_channel / spacer / round_flange /
 stepped_shaft）から部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
 照合した最終 JSON を標準出力へ出す。終了コードは不合格時1、それ以外0
@@ -135,12 +135,16 @@ PART_TYPES = {
     "flat_panel": ("length", "width"),
     "round_flange": ("outer_diameter", "flange_thickness", "bore_diameter"),
     "stepped_shaft": ("overall_length",),
+    "u_channel": ("length", "bottom_width", "wall_height"),
+    "spacer": ("outer_diameter", "inner_diameter", "length"),
 }
 PART_PROCESSES = {
     "l_bracket": "sheet_metal",
     "flat_panel": "sheet_metal",
     "round_flange": "machining",
     "stepped_shaft": "machining",
+    "u_channel": "sheet_metal",
+    "spacer": "machining",
 }
 
 
@@ -154,8 +158,8 @@ def supported_shape_problems(spec):
     part_type = spec.get("part_type")
     if part_type not in PART_TYPES:
         problems.append(f"part_type が未指定か未知の部品型: {part_type!r}"
-                        "（明示必須。l_bracket / flat_panel / "
-                        "round_flange / stepped_shaft）")
+                        "（明示必須。l_bracket / flat_panel / u_channel / "
+                        "round_flange / stepped_shaft / spacer）")
     process = spec.get("manufacturing", {}).get("process")
     if part_type in PART_PROCESSES and process != PART_PROCESSES[part_type]:
         problems.append(
@@ -174,11 +178,11 @@ def supported_shape_problems(spec):
     for dim_id in PART_TYPES.get(part_type, ()):
         if dim_nominal(spec, dim_id) is None:
             problems.append(f"part_type {part_type} の必須寸法id {dim_id} が宣言に無い（対応外）")
-    if part_type in ("l_bracket", "flat_panel"):
+    if part_type in ("l_bracket", "flat_panel", "u_channel"):
         thickness = spec.get("material", {}).get("thickness_mm", {}).get("nominal")
         if thickness is None:
             problems.append("material.thickness_mm.nominal が宣言に無い（対応外）")
-    if part_type in ("round_flange", "stepped_shaft"):
+    if part_type in ("round_flange", "stepped_shaft", "spacer"):
         writes = spec.get("effects", {}).get("writes", []) or []
         if any(isinstance(w, dict) and w.get("format") == "dxf" for w in writes):
             problems.append("切削型に dxf（板金展開輪郭）は宣言できない（対応外）")
@@ -188,6 +192,13 @@ def supported_shape_problems(spec):
         for gid in ("bore", "bolt_holes"):
             if gid not in hole_ids:
                 problems.append(f"round_flange の必須穴グループ {gid} が宣言に無い（対応外）")
+    if part_type == "spacer":
+        hole_ids = [h.get("id") for h in spec.get("holes", []) or []
+                    if isinstance(h, dict)]
+        if "bore" not in hole_ids:
+            problems.append("spacer の必須穴グループ bore が宣言に無い（対応外）")
+        if "bolt_holes" in hole_ids:
+            problems.append("spacer に円周穴 bolt_holes は宣言できない（対応外）")
     if part_type == "stepped_shaft":
         steps = spec.get("steps")
         if not isinstance(steps, list) or len(steps) < 2:
@@ -213,7 +224,7 @@ def generation_params(spec, resolved_catalog=None):
     # 生成半径は宣言下限の最大値。関係制約だけの宣言でも板厚分を付ける。
     # flat_panel と切削型は曲げなしのため常に0。
     bend_radius = 0
-    if part_type == "l_bracket":
+    if part_type in ("l_bracket", "u_channel"):
         bend_radius = rules.get("bend_radius_min_mm") or 0
         if rules.get("bend_radius_min_vs_thickness"):
             bend_radius = max(bend_radius,
@@ -224,6 +235,18 @@ def generation_params(spec, resolved_catalog=None):
         width_mm = dim_nominal(spec, "width")
         height_mm = None
         thickness_mm = spec["material"]["thickness_mm"]["nominal"]
+    elif part_type == "u_channel":
+        # 軸規約は l_bracket と同じ（x=length、y=幅、z=高さ）。底板の幅は
+        # bottom_width（外側寸法）、壁は y の両端（段6a）。
+        length_mm = dim_nominal(spec, "length")
+        width_mm = dim_nominal(spec, "bottom_width")
+        height_mm = dim_nominal(spec, "wall_height")
+        thickness_mm = spec["material"]["thickness_mm"]["nominal"]
+    elif part_type == "spacer":
+        # 軸は z、中心は (outer_diameter/2, outer_diameter/2)。内径は
+        # 穴グループ bore の径で与え、長さは z 方向（段6a）。
+        length_mm = width_mm = dim_nominal(spec, "outer_diameter")
+        height_mm = thickness_mm = dim_nominal(spec, "length")
     elif part_type == "round_flange":
         # 軸は z、中心は (outer_diameter/2, outer_diameter/2)。
         length_mm = width_mm = dim_nominal(spec, "outer_diameter")
@@ -261,7 +284,7 @@ def generation_params(spec, resolved_catalog=None):
     # K係数: カタログ参照仕様は解決済みの場合にだけカタログ値を使い、
     # 解決できていなければ null（DXFを書かない）。非参照仕様は従来近似0.5。
     # flat_panel と切削型は曲げなしのため null。
-    if part_type in ("flat_panel", "round_flange", "stepped_shaft"):
+    if part_type in ("flat_panel", "round_flange", "stepped_shaft", "spacer"):
         k_factor = None
     elif catalog_ref(spec) is not None:
         if resolved_catalog and resolved_catalog.get("k_status") == "resolved":
@@ -297,7 +320,7 @@ def generation_params(spec, resolved_catalog=None):
         params["pmi"] = {
             "dimensions": spec.get("dimensions", []) or [],
             "thickness": (spec.get("material", {}).get("thickness_mm")
-                          if part_type in ("l_bracket", "flat_panel") else None),
+                          if part_type in ("l_bracket", "flat_panel", "u_channel") else None),
             "holes": spec.get("holes", []) or [],
             "steps": spec.get("steps", []) or [],
             "datums": spec.get("datums", []) or [],
@@ -534,6 +557,20 @@ def run_assembly(args, spec, spec_path, workdir):
                 "bytes": len(step_bytes),
             },
         }
+
+    for entry in spec.get("fasteners", []) or []:
+        worker_instances.append({
+            "instance": entry["instance"],
+            "kind": "fastener",
+            "occupied": entry["occupied"],
+            "placement": entry["placement"],
+        })
+        instance_meta[entry["instance"]] = {"fastener": {
+            "standard": entry.get("standard"),
+            "designation": entry.get("designation"),
+            "source": entry.get("source"),
+            "occupied": entry["occupied"],
+        }}
 
     for entry in spec.get("keepout_boxes", []) or []:
         worker_instances.append({
