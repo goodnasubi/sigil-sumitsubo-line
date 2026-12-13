@@ -1,0 +1,150 @@
+{
+  "constraints": [
+    {
+      "a": "cover",
+      "b": "bracket",
+      "id": "bracket_on_cover",
+      "kind": "face_contact",
+      "tol_mm": 0.01
+    },
+    {
+      "a": {
+        "center_mm": [
+          10,
+          10
+        ],
+        "instance": "cover"
+      },
+      "b": {
+        "center_mm": [
+          10,
+          10
+        ],
+        "instance": "bracket"
+      },
+      "id": "mount_hole_coaxial",
+      "kind": "coaxial",
+      "tol_deg": 0.1,
+      "tol_mm": 0.01
+    }
+  ],
+  "effects": {
+    "machine_send": false,
+    "network": "none",
+    "reads": [
+      "spec",
+      "parts"
+    ],
+    "writes": [
+      {
+        "dir": "out/",
+        "format": "step"
+      },
+      {
+        "dir": "out/",
+        "format": "stl"
+      }
+    ]
+  },
+  "interference": {
+    "contact_allowed": [
+      {
+        "contact_normal": [
+          0,
+          0,
+          1
+        ],
+        "contact_normal_tol_deg": 1,
+        "min_contact_area_mm2": 1000,
+        "pair": [
+          "cover",
+          "bracket"
+        ]
+      }
+    ],
+    "min_gap_mm": 1.0,
+    "pair_overrides": [
+      {
+        "min_gap_mm": 5.0,
+        "pair": [
+          "bracket",
+          "keepout_zone"
+        ]
+      }
+    ]
+  },
+  "keepout_boxes": [
+    {
+      "box_mm": {
+        "max_mm": [
+          120,
+          80,
+          60
+        ],
+        "min_mm": [
+          0,
+          0,
+          40
+        ]
+      },
+      "instance": "keepout_zone"
+    }
+  ],
+  "name": "sensor_mount",
+  "parts": [
+    {
+      "instance": "cover",
+      "placement": {
+        "rotation": {
+          "angle_deg": 0,
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        },
+        "translation_mm": [
+          0,
+          0,
+          0
+        ]
+      },
+      "spec": {
+        "name": "cover_plate",
+        "path": "cover_plate.json",
+        "sha256": "c6410c10e985e517cbb777a788cf51a3a8956379afc2dda06f86622c3e9f1ff6",
+        "version": "0.1.0"
+      }
+    },
+    {
+      "instance": "bracket",
+      "placement": {
+        "rotation": {
+          "angle_deg": 0,
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        },
+        "translation_mm": [
+          0,
+          0,
+          2
+        ]
+      },
+      "spec": {
+        "name": "mounting_bracket",
+        "path": "mounting_bracket.json",
+        "sha256": "99b7fc289e61a321f5d5f20f7a97060c457cf0cdbedc4103f0b3e98b18e04707",
+        "version": "0.1.0"
+      }
+    }
+  ],
+  "schema": "sumitsubo-assembly-v1",
+  "units": {
+    "angle": "deg",
+    "length": "mm"
+  },
+  "version": "0.1.0"
+}

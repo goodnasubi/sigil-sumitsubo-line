@@ -251,3 +251,110 @@ part mounting_bracket {
 - 正常例は `examples/mounting_bracket_catalog.json`（直接密度なし、
   カタログ密度とKで質量・DXFを計算）、未宣言読み取りの壊した例は
   `examples/invalid_material_catalog_undeclared.json` です。
+
+## 5. アセンブリ仕様（段5c、ADR 0006 決定2・3・4）
+
+アセンブリ仕様は部品仕様と別の JSON ファイルで、
+`schema: "sumitsubo-assembly-v1"` を持ちます。正常例は
+`examples/sensor_mount_assembly.json`（平板パネルの上に L 字ブラケットを
+置き、keepout箱を宣言した2部品アセンブリ）です。
+
+```json
+{
+  "schema": "sumitsubo-assembly-v1",
+  "name": "sensor_mount", "version": "0.1.0",
+  "units": { "length": "mm", "angle": "deg" },
+  "parts": [
+    { "instance": "cover",
+      "spec": { "path": "cover_plate.json", "name": "cover_plate",
+                "version": "0.1.0", "sha256": "<部品仕様ファイルのSHA-256>" },
+      "placement": { "translation_mm": [0, 0, 0],
+                     "rotation": { "axis": [0, 0, 1], "angle_deg": 0 } } }
+  ],
+  "external": [
+    { "instance": "existing_duct",
+      "step": { "path": "duct.step", "sha256": "<外部STEPのSHA-256>" },
+      "placement": { "translation_mm": [150, 0, 0],
+                     "rotation": { "axis": [0, 0, 1], "angle_deg": 0 } } }
+  ],
+  "keepout_boxes": [
+    { "instance": "keepout_zone",
+      "box_mm": { "min_mm": [0, 0, 40], "max_mm": [120, 80, 60] } }
+  ],
+  "interference": {
+    "min_gap_mm": 1.0,
+    "contact_allowed": [
+      { "pair": ["cover", "bracket"], "min_contact_area_mm2": 1000,
+        "contact_normal": [0, 0, 1], "contact_normal_tol_deg": 1 }
+    ],
+    "pair_overrides": [
+      { "pair": ["bracket", "keepout_zone"], "min_gap_mm": 5.0 }
+    ]
+  },
+  "constraints": [
+    { "id": "bracket_on_cover", "kind": "face_contact",
+      "a": "cover", "b": "bracket", "tol_mm": 0.01 },
+    { "id": "mount_hole_coaxial", "kind": "coaxial",
+      "a": { "instance": "cover", "center_mm": [10, 10] },
+      "b": { "instance": "bracket", "center_mm": [10, 10] },
+      "tol_mm": 0.01, "tol_deg": 0.1 }
+  ],
+  "effects": {
+    "reads": ["spec", "parts", "external_step"],
+    "writes": [{ "format": "step", "dir": "out/" }],
+    "network": "none", "machine_send": false
+  }
+}
+```
+
+規則:
+
+- 部品インスタンスごとに部品仕様参照（パス、名前、版、SHA-256）と配置
+  （平行移動と軸＋角度の回転。原点まわりの回転のあと平行移動）を持ちます。
+  参照パスはアセンブリ仕様ファイルのあるフォルダからの相対パスで、
+  絶対パスとシンボリックリンクは受け付けません。参照先のハッシュ不一致・
+  名前／版の不一致は生成前に理由付きで弾きます。部品仕様は部品ごとに
+  段1検査も行います。部品が材料カタログを参照する場合は、アセンブリ仕様の
+  `effects.reads` にも `"materials"` の宣言が必要です。
+- 部品間干渉は全部品対（外部STEP・keepout箱を含む）で実形状判定します。
+  規定は「干渉なし、かつ最小すきま `min_gap_mm` 以上」です。対ごとの
+  上書き（`pair_overrides`）と接触許可対（`contact_allowed`）を明示宣言
+  でき、許可されていない対の接触（距離0・交差体積0）は不合格です。
+  同じ対に接触許可と上書きの両方は宣言できません（曖昧なため段1で弾く）。
+  前段で外形箱の間隔が要求すきま以上の対を絞り（`--no-prune` で全対を
+  詳細測定でき、結果が一致します）、詳細段で交差体積・最小距離・最近点を
+  測り、対ごとに状態（干渉／接触／すきま不足／合格）と理由を返します
+  （最初の1件で止めません）。
+- 接触許可対の意味（ADR 0006 未決定事項5の決定、混合・明示任意）:
+  最小すきま規定の例外として距離0を許すことを基本とし、宣言に
+  `min_contact_area_mm2`（最小の平面接触面積）・`contact_normal` と
+  `contact_normal_tol_deg`（期待する接触面法線。対の先頭インスタンス側の
+  接触面の法線）を書いた場合は面積・向きまで検査します（書いたのに
+  接触していない場合も不合格）。書かない場合は理由文に「接触面の向き・
+  面積は未宣言のため検査していない」と明示します。接触許可対は対の配列
+  （`["cover", "bracket"]`）だけでも宣言できます。
+- 外部STEP keepout（`external`）はパスと SHA-256 を書き、
+  `effects.reads` への `"external_step"` 宣言が必須です。未宣言の
+  読み取りとハッシュ不一致は生成前に弾きます。外部形状と部品仕様の
+  ハッシュは段4マニフェスト（`assembly.external_shapes`／
+  `assembly.part_specs`）に入り、改変で検証が落ちます。
+  `keepout_box_mm` の箱は `keepout_boxes` の `box_mm` として残り、
+  干渉検査の相手になりますが、書き出すアセンブリ形状には含めません。
+- 拘束は配置を求める入力ではなく、宣言配置が満たすべき検査です
+  （拘束ソルバは持ちません）。`face_contact` は距離が `tol_mm` 以内で、
+  干渉が無く、点・辺接触でない（平面接触面積がある）ことを検査します。
+  `coaxial` は部品ローカル穴中心 `center_mm`（[x, y]、軸はローカル z 方向）
+  で指す穴軸どうしの距離と角度が `tol_mm`／`tol_deg` 以内であることを
+  検査します。
+- 効果境界: 読み取りは `effects.reads` の宣言（`spec`／`parts`／
+  `external_step`／`materials`）の範囲のみ、書き出しは宣言形式
+  （`step`／`stl`）・宣言フォルダのみ、通信なし、`machine_send` は
+  不可です。判定は `judge.sigil`（Sigil）、測定は `worker.py`
+  （build123d 別プロセス）です。
+- 出力 JSON には宣言仕様の写し `spec`、生成ファイル一覧 `files`、検査一覧
+  `checks`（対ごとの `interference:<a>:<b>`、拘束ごとの
+  `constraint:<id>` を含む）、`stage5c`／`overall`／`conformance`、
+  アセンブリ測定の写し `assembly`（インスタンス・対・拘束）が入ります。
+  部品単体の段2・段3適合はアセンブリ実行では再検証せず、
+  `part_conformance: "unverified"` と表示します（`stage2`／`stage3` は
+  null です）。

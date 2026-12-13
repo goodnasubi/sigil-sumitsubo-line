@@ -1005,6 +1005,788 @@ fn dir_problems(dir: String, problems: &mut List<String>)
   }
 }
 
+// --- 段5c: アセンブリ仕様の段1検査 ---
+// アセンブリ仕様（schema: sumitsubo-assembly-v1）は部品仕様と別ファイルで、
+// 部品インスタンスごとの部品仕様参照（パス・名前・版・SHA-256）と配置
+// （平行移動と回転）、外部STEP keepout、干渉規定（最小すきま・対ごとの
+// 上書き・接触許可対）、拘束（同軸・面接触。配置ソルバでなく検査として
+// 宣言する）、効果を宣言する。参照先ファイルのハッシュ照合と生成は
+// 駆動部・ワーカー、合否判定は judge.sigil が行う。
+
+fn str_at(xs: &List<String>, i: Int) -> String
+  intent "文字列一覧の要素（範囲外は空）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v.clone(),
+    None => "",
+  };
+  return "";
+}
+
+fn is_sha256_hex(s: String) -> Bool
+  intent "SHA-256 の16進表記（64文字）か"
+  requires none
+  ensures none
+  effects none
+{
+  let bytes = s.as_bytes();
+  if bytes.byte_len() != 64 {
+    return false;
+  }
+  let mut i = 0;
+  while i < 64 {
+    let c = bytes.get(i).unwrap_or(0);
+    let digit = c >= 48 && c <= 57;
+    let lower = c >= 97 && c <= 102;
+    if !digit && !lower {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn check_relative_path(s: String, path: String, problems: &mut List<String>)
+  intent "参照パスが空でなく相対パスか検査する"
+  requires none
+  ensures none
+  effects none
+{
+  if s == "" {
+    problems.push(cat(path.clone(), " が空"));
+    return;
+  }
+  let bytes = s.as_bytes();
+  if bytes.get(0).unwrap_or(0) == 47 {
+    problems.push(cat3(path.clone(), " が絶対パスになっている: ", s));
+  }
+}
+
+fn check_vec3(nodes: &List<JsonNode>, idx: Int, path: String, nonzero: Bool, problems: &mut List<String>)
+  intent "数値3要素の配列か検査する（nonzero の場合は零ベクトルを弾く）"
+  requires none
+  ensures none
+  effects none
+{
+  let items = arr_items(&nodes, idx);
+  if node_kind(&nodes, idx) != 5 || items.len() != 3 {
+    problems.push(cat(path.clone(), " は数値3要素の配列でなければならない"));
+    return;
+  }
+  let mut sq = 0.0;
+  let mut i = 0;
+  while i < 3 {
+    let item = int_at(&items, i);
+    if !is_num(&nodes, item) {
+      problems.push(cat(path.clone(), " は数値3要素の配列でなければならない"));
+      return;
+    }
+    let v = get_num(&nodes, item);
+    sq = sq + v * v;
+    i = i + 1;
+  }
+  if nonzero && sq <= 0.0 {
+    problems.push(cat(path.clone(), " は零ベクトルにできない"));
+  }
+}
+
+fn check_placement(nodes: &List<JsonNode>, obj: Int, path: String, problems: &mut List<String>)
+  intent "配置（平行移動と回転）の宣言を検査する"
+  requires none
+  ensures none
+  effects none
+{
+  let placement = field_idx(&nodes, obj, "placement");
+  if node_kind(&nodes, placement) != 6 {
+    problems.push(cat(path.clone(), ".placement はオブジェクトでなければならない"));
+    return;
+  }
+  let mut allowed = empty_strings();
+  allowed.push("translation_mm");
+  allowed.push("rotation");
+  check_unknown(&nodes, placement, &allowed, cat(path.clone(), ".placement"), &mut problems);
+  check_vec3(&nodes, field_idx(&nodes, placement, "translation_mm"), cat(path.clone(), ".placement.translation_mm"), false, &mut problems);
+  let rotation = field_idx(&nodes, placement, "rotation");
+  if node_kind(&nodes, rotation) != 6 {
+    problems.push(cat(path.clone(), ".placement.rotation はオブジェクトでなければならない"));
+    return;
+  }
+  let mut rot_allowed = empty_strings();
+  rot_allowed.push("axis");
+  rot_allowed.push("angle_deg");
+  check_unknown(&nodes, rotation, &rot_allowed, cat(path.clone(), ".placement.rotation"), &mut problems);
+  check_vec3(&nodes, field_idx(&nodes, rotation, "axis"), cat(path.clone(), ".placement.rotation.axis"), true, &mut problems);
+  if !is_num(&nodes, field_idx(&nodes, rotation, "angle_deg")) {
+    problems.push(cat(path.clone(), ".placement.rotation.angle_deg は数値でなければならない"));
+  }
+}
+
+fn pair_key(a: String, b: String) -> String
+  intent "順序によらない対のキー"
+  requires none
+  ensures none
+  effects none
+{
+  if a < b {
+    return cat3(a, "|", b);
+  }
+  return cat3(b, "|", a);
+}
+
+fn read_pair(nodes: &List<JsonNode>, entry: Int, path: String, problems: &mut List<String>) -> List<String>
+  intent "対の宣言（配列、または pair を持つオブジェクト）から2つの名前を読む"
+  requires none
+  ensures none
+  effects none
+{
+  let mut pair_idx = entry;
+  if node_kind(&nodes, entry) == 6 {
+    pair_idx = field_idx(&nodes, entry, "pair");
+  }
+  let items = arr_items(&nodes, pair_idx);
+  let mut names = empty_strings();
+  if node_kind(&nodes, pair_idx) != 5 || items.len() != 2 {
+    problems.push(cat(path.clone(), " の対はインスタンス名2要素の配列でなければならない"));
+    return names;
+  }
+  let mut i = 0;
+  while i < 2 {
+    let item = int_at(&items, i);
+    if node_kind(&nodes, item) != 4 || get_str(&nodes, item) == "" {
+      problems.push(cat(path.clone(), " の対はインスタンス名2要素の配列でなければならない"));
+      return empty_strings();
+    }
+    names.push(get_str(&nodes, item));
+    i = i + 1;
+  }
+  return names;
+}
+
+fn check_pair_known(names: &List<String>, instances: &List<String>, path: String, problems: &mut List<String>)
+  intent "対の両端が既知のインスタンスで、互いに異なるか検査する"
+  requires none
+  ensures none
+  effects none
+{
+  if names.len() != 2 {
+    return;
+  }
+  let a = str_at(&names, 0);
+  let b = str_at(&names, 1);
+  if a.clone() == b.clone() {
+    problems.push(cat3(path.clone(), " の対が同じインスタンス同士になっている: ", a.clone()));
+  }
+  if !contains_str(&instances, a.clone()) {
+    problems.push(cat3(path.clone(), " の対に未知のインスタンスがある: ", a));
+  }
+  if !contains_str(&instances, b.clone()) {
+    problems.push(cat3(path.clone(), " の対に未知のインスタンスがある: ", b));
+  }
+}
+
+fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_writes: &List<String>) -> Output
+  intent "アセンブリ仕様 JSON を検査し、検査結果の JSON と終了コードを返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut checks = List.new();
+  add_check(&mut checks, "json_parse", "pass", "stage1", "JSONとして読めた");
+  let mut required_problems = empty_strings();
+  let mut unknown_problems = empty_strings();
+  let mut unit_problems = empty_strings();
+  let mut part_problems = empty_strings();
+  let mut external_problems = empty_strings();
+  let mut interference_problems = empty_strings();
+  let mut constraint_problems = empty_strings();
+  let mut effect_problems = empty_strings();
+  let mut req_problems = empty_strings();
+
+  if node_kind(&nodes, root) != 6 {
+    required_problems.push("アセンブリ仕様のトップレベルはオブジェクトでなければならない");
+    finish_check(&mut checks, "required_fields", "stage1", &required_problems, "");
+    let mut b = empty_nodes();
+    let checks_node = build_checks_node(&mut b, &checks);
+    let mut fields = empty_fields();
+    fields.push(JsonField.new("checks", checks_node));
+    fields.push(JsonField.new("stage1", b_str(&mut b, "fail")));
+    fields.push(JsonField.new("overall", b_str(&mut b, "fail")));
+    fields.push(JsonField.new("conformance", b_str(&mut b, "fail")));
+    let root_node = b_obj(&mut b, fields);
+    let value = JsonValue.new(b, root_node);
+    let json_text = match json.stringify(&value) {
+      Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+      Err(_) => "",
+    };
+    return Output { json: json_text, code: 1 };
+  }
+
+  let mut top_allowed = empty_strings();
+  top_allowed.push("schema");
+  top_allowed.push("name");
+  top_allowed.push("version");
+  top_allowed.push("units");
+  top_allowed.push("parts");
+  top_allowed.push("external");
+  top_allowed.push("keepout_boxes");
+  top_allowed.push("interference");
+  top_allowed.push("constraints");
+  top_allowed.push("effects");
+  check_unknown(&nodes, root, &top_allowed, "assembly", &mut unknown_problems);
+
+  let schema = get_str(&nodes, field_idx(&nodes, root, "schema"));
+  if schema != "sumitsubo-assembly-v1" {
+    required_problems.push("schema は sumitsubo-assembly-v1 でなければならない");
+  }
+  let name = get_str(&nodes, field_idx(&nodes, root, "name"));
+  if name == "" {
+    required_problems.push("name（アセンブリ名）が無いか空");
+  }
+  let version = get_str(&nodes, field_idx(&nodes, root, "version"));
+  if version == "" {
+    required_problems.push("version（仕様の版）が無いか空");
+  }
+  let units = field_idx(&nodes, root, "units");
+  if node_kind(&nodes, units) != 6 {
+    unit_problems.push("units が無いかオブジェクトでない");
+  } else {
+    let mut units_allowed = empty_strings();
+    units_allowed.push("length");
+    units_allowed.push("angle");
+    check_unknown(&nodes, units, &units_allowed, "units", &mut unknown_problems);
+    if get_str(&nodes, field_idx(&nodes, units, "length")) != "mm" {
+      unit_problems.push("units.length は mm でなければならない");
+    }
+    if get_str(&nodes, field_idx(&nodes, units, "angle")) != "deg" {
+      unit_problems.push("units.angle は deg でなければならない");
+    }
+  }
+
+  // インスタンス一覧（部品・外部STEP・keepout箱で名前空間を共有する）
+  let mut instances = empty_strings();
+  let mut part_instances = empty_strings();
+
+  let parts = arr_items(&nodes, field_idx(&nodes, root, "parts"));
+  if node_kind(&nodes, field_idx(&nodes, root, "parts")) != 5 || parts.len() == 0 {
+    part_problems.push("parts は空でない配列でなければならない");
+  }
+  let mut pi = 0;
+  while pi < parts.len() {
+    let part = int_at(&parts, pi);
+    let path = "parts[]";
+    if node_kind(&nodes, part) != 6 {
+      part_problems.push("parts の要素はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("instance");
+      allowed.push("spec");
+      allowed.push("placement");
+      check_unknown(&nodes, part, &allowed, path.clone(), &mut unknown_problems);
+      let instance = get_str(&nodes, field_idx(&nodes, part, "instance"));
+      if instance == "" {
+        part_problems.push("parts[].instance が無いか空");
+      } else if contains_str(&instances, instance.clone()) {
+        part_problems.push(cat("インスタンス名が重複している: ", instance.clone()));
+      } else {
+        instances.push(instance.clone());
+        part_instances.push(instance.clone());
+      }
+      let spec = field_idx(&nodes, part, "spec");
+      if node_kind(&nodes, spec) != 6 {
+        part_problems.push("parts[].spec はオブジェクトでなければならない");
+      } else {
+        let mut spec_allowed = empty_strings();
+        spec_allowed.push("path");
+        spec_allowed.push("name");
+        spec_allowed.push("version");
+        spec_allowed.push("sha256");
+        check_unknown(&nodes, spec, &spec_allowed, "parts[].spec", &mut unknown_problems);
+        check_relative_path(get_str(&nodes, field_idx(&nodes, spec, "path")), "parts[].spec.path", &mut part_problems);
+        if get_str(&nodes, field_idx(&nodes, spec, "name")) == "" {
+          part_problems.push("parts[].spec.name が無いか空");
+        }
+        if get_str(&nodes, field_idx(&nodes, spec, "version")) == "" {
+          part_problems.push("parts[].spec.version が無いか空");
+        }
+        if !is_sha256_hex(get_str(&nodes, field_idx(&nodes, spec, "sha256"))) {
+          part_problems.push("parts[].spec.sha256 は64文字の16進表記でなければならない");
+        }
+      }
+      check_placement(&nodes, part, path.clone(), &mut part_problems);
+    }
+    pi = pi + 1;
+  }
+
+  let external = arr_items(&nodes, field_idx(&nodes, root, "external"));
+  if field_idx(&nodes, root, "external") >= 0 && node_kind(&nodes, field_idx(&nodes, root, "external")) != 5 {
+    external_problems.push("external は配列でなければならない");
+  }
+  let mut ei = 0;
+  while ei < external.len() {
+    let ext = int_at(&external, ei);
+    if node_kind(&nodes, ext) != 6 {
+      external_problems.push("external の要素はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("instance");
+      allowed.push("step");
+      allowed.push("placement");
+      check_unknown(&nodes, ext, &allowed, "external[]", &mut unknown_problems);
+      let instance = get_str(&nodes, field_idx(&nodes, ext, "instance"));
+      if instance == "" {
+        external_problems.push("external[].instance が無いか空");
+      } else if contains_str(&instances, instance.clone()) {
+        external_problems.push(cat("インスタンス名が重複している: ", instance.clone()));
+      } else {
+        instances.push(instance.clone());
+      }
+      let step = field_idx(&nodes, ext, "step");
+      if node_kind(&nodes, step) != 6 {
+        external_problems.push("external[].step はオブジェクトでなければならない");
+      } else {
+        let mut step_allowed = empty_strings();
+        step_allowed.push("path");
+        step_allowed.push("sha256");
+        check_unknown(&nodes, step, &step_allowed, "external[].step", &mut unknown_problems);
+        check_relative_path(get_str(&nodes, field_idx(&nodes, step, "path")), "external[].step.path", &mut external_problems);
+        if !is_sha256_hex(get_str(&nodes, field_idx(&nodes, step, "sha256"))) {
+          external_problems.push("external[].step.sha256 は64文字の16進表記でなければならない");
+        }
+      }
+      check_placement(&nodes, ext, "external[]", &mut external_problems);
+    }
+    ei = ei + 1;
+  }
+
+  let keepout_boxes = arr_items(&nodes, field_idx(&nodes, root, "keepout_boxes"));
+  if field_idx(&nodes, root, "keepout_boxes") >= 0 && node_kind(&nodes, field_idx(&nodes, root, "keepout_boxes")) != 5 {
+    external_problems.push("keepout_boxes は配列でなければならない");
+  }
+  let mut ki = 0;
+  while ki < keepout_boxes.len() {
+    let entry = int_at(&keepout_boxes, ki);
+    if node_kind(&nodes, entry) != 6 {
+      external_problems.push("keepout_boxes の要素はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("instance");
+      allowed.push("box_mm");
+      check_unknown(&nodes, entry, &allowed, "keepout_boxes[]", &mut unknown_problems);
+      let instance = get_str(&nodes, field_idx(&nodes, entry, "instance"));
+      if instance == "" {
+        external_problems.push("keepout_boxes[].instance が無いか空");
+      } else if contains_str(&instances, instance.clone()) {
+        external_problems.push(cat("インスタンス名が重複している: ", instance.clone()));
+      } else {
+        instances.push(instance.clone());
+      }
+      let box_idx = field_idx(&nodes, entry, "box_mm");
+      if node_kind(&nodes, box_idx) != 6 {
+        external_problems.push("keepout_boxes[].box_mm はオブジェクトでなければならない（keepout_box_mm の形）");
+      } else {
+        let mut box_allowed = empty_strings();
+        box_allowed.push("min_mm");
+        box_allowed.push("max_mm");
+        check_unknown(&nodes, box_idx, &box_allowed, "keepout_boxes[].box_mm", &mut unknown_problems);
+        check_vec3(&nodes, field_idx(&nodes, box_idx, "min_mm"), "keepout_boxes[].box_mm.min_mm", false, &mut external_problems);
+        check_vec3(&nodes, field_idx(&nodes, box_idx, "max_mm"), "keepout_boxes[].box_mm.max_mm", false, &mut external_problems);
+        let min_items = arr_items(&nodes, field_idx(&nodes, box_idx, "min_mm"));
+        let max_items = arr_items(&nodes, field_idx(&nodes, box_idx, "max_mm"));
+        if min_items.len() == 3 && max_items.len() == 3 {
+          let mut axis = 0;
+          while axis < 3 {
+            if get_num(&nodes, int_at(&min_items, axis)) >= get_num(&nodes, int_at(&max_items, axis)) {
+              external_problems.push("keepout_boxes[].box_mm は min_mm < max_mm でなければならない");
+            }
+            axis = axis + 1;
+          }
+        }
+      }
+    }
+    ki = ki + 1;
+  }
+
+  if instances.len() < 2 {
+    part_problems.push("アセンブリには2つ以上のインスタンスが必要（干渉検査の対が無い）");
+  }
+
+  // 干渉規定
+  let interference = field_idx(&nodes, root, "interference");
+  let mut contact_keys = empty_strings();
+  let mut override_keys = empty_strings();
+  if node_kind(&nodes, interference) != 6 {
+    interference_problems.push("interference が無いかオブジェクトでない");
+  } else {
+    let mut allowed = empty_strings();
+    allowed.push("min_gap_mm");
+    allowed.push("contact_allowed");
+    allowed.push("pair_overrides");
+    check_unknown(&nodes, interference, &allowed, "interference", &mut unknown_problems);
+    let min_gap_idx = field_idx(&nodes, interference, "min_gap_mm");
+    if !is_num(&nodes, min_gap_idx) || get_num(&nodes, min_gap_idx) < 0.0 {
+      interference_problems.push("interference.min_gap_mm は非負の数値でなければならない");
+    }
+    let contacts = arr_items(&nodes, field_idx(&nodes, interference, "contact_allowed"));
+    if field_idx(&nodes, interference, "contact_allowed") >= 0 && node_kind(&nodes, field_idx(&nodes, interference, "contact_allowed")) != 5 {
+      interference_problems.push("interference.contact_allowed は配列でなければならない");
+    }
+    let mut ci = 0;
+    while ci < contacts.len() {
+      let entry = int_at(&contacts, ci);
+      let names = read_pair(&nodes, entry, "interference.contact_allowed[]", &mut interference_problems);
+      check_pair_known(&names, &instances, "interference.contact_allowed[]", &mut interference_problems);
+      if names.len() == 2 {
+        let key = pair_key(str_at(&names, 0), str_at(&names, 1));
+        if contains_str(&contact_keys, key.clone()) {
+          interference_problems.push(cat("接触許可対が重複している: ", key.clone()));
+        } else {
+          contact_keys.push(key.clone());
+        }
+      }
+      if node_kind(&nodes, entry) == 6 {
+        let mut entry_allowed = empty_strings();
+        entry_allowed.push("pair");
+        entry_allowed.push("min_contact_area_mm2");
+        entry_allowed.push("contact_normal");
+        entry_allowed.push("contact_normal_tol_deg");
+        check_unknown(&nodes, entry, &entry_allowed, "interference.contact_allowed[]", &mut unknown_problems);
+        let area_idx = field_idx(&nodes, entry, "min_contact_area_mm2");
+        if area_idx >= 0 && (!is_num(&nodes, area_idx) || get_num(&nodes, area_idx) <= 0.0) {
+          interference_problems.push("min_contact_area_mm2 は正の数値でなければならない");
+        }
+        let normal_idx = field_idx(&nodes, entry, "contact_normal");
+        let tol_idx = field_idx(&nodes, entry, "contact_normal_tol_deg");
+        if normal_idx >= 0 {
+          check_vec3(&nodes, normal_idx, "interference.contact_allowed[].contact_normal", true, &mut interference_problems);
+          if !is_num(&nodes, tol_idx) || get_num(&nodes, tol_idx) <= 0.0 || get_num(&nodes, tol_idx) > 90.0 {
+            interference_problems.push("contact_normal を宣言する場合は contact_normal_tol_deg（0より大きく90以下）が必要");
+          }
+        } else if tol_idx >= 0 {
+          interference_problems.push("contact_normal_tol_deg は contact_normal と併せて宣言しなければならない");
+        }
+      } else if node_kind(&nodes, entry) != 5 {
+        interference_problems.push("interference.contact_allowed の要素は対の配列かオブジェクトでなければならない");
+      }
+      ci = ci + 1;
+    }
+    let overrides = arr_items(&nodes, field_idx(&nodes, interference, "pair_overrides"));
+    if field_idx(&nodes, interference, "pair_overrides") >= 0 && node_kind(&nodes, field_idx(&nodes, interference, "pair_overrides")) != 5 {
+      interference_problems.push("interference.pair_overrides は配列でなければならない");
+    }
+    let mut oi = 0;
+    while oi < overrides.len() {
+      let entry = int_at(&overrides, oi);
+      if node_kind(&nodes, entry) != 6 {
+        interference_problems.push("interference.pair_overrides の要素はオブジェクトでなければならない");
+      } else {
+        let mut entry_allowed = empty_strings();
+        entry_allowed.push("pair");
+        entry_allowed.push("min_gap_mm");
+        check_unknown(&nodes, entry, &entry_allowed, "interference.pair_overrides[]", &mut unknown_problems);
+        let names = read_pair(&nodes, entry, "interference.pair_overrides[]", &mut interference_problems);
+        check_pair_known(&names, &instances, "interference.pair_overrides[]", &mut interference_problems);
+        if names.len() == 2 {
+          let key = pair_key(str_at(&names, 0), str_at(&names, 1));
+          if contains_str(&override_keys, key.clone()) {
+            interference_problems.push(cat("対ごとの上書きが重複している: ", key.clone()));
+          } else {
+            override_keys.push(key.clone());
+          }
+          if contains_str(&contact_keys, key.clone()) {
+            interference_problems.push(cat("同じ対に接触許可とすきま上書きの両方が宣言されている（曖昧）: ", key.clone()));
+          }
+        }
+        let gap_idx = field_idx(&nodes, entry, "min_gap_mm");
+        if !is_num(&nodes, gap_idx) || get_num(&nodes, gap_idx) < 0.0 {
+          interference_problems.push("interference.pair_overrides[].min_gap_mm は非負の数値でなければならない");
+        }
+      }
+      oi = oi + 1;
+    }
+  }
+
+  // 拘束（配置が満たすべき検査）
+  let constraints = arr_items(&nodes, field_idx(&nodes, root, "constraints"));
+  if field_idx(&nodes, root, "constraints") >= 0 && node_kind(&nodes, field_idx(&nodes, root, "constraints")) != 5 {
+    constraint_problems.push("constraints は配列でなければならない");
+  }
+  let mut constraint_ids = empty_strings();
+  let mut cni = 0;
+  while cni < constraints.len() {
+    let entry = int_at(&constraints, cni);
+    if node_kind(&nodes, entry) != 6 {
+      constraint_problems.push("constraints の要素はオブジェクトでなければならない");
+    } else {
+      let cid = get_str(&nodes, field_idx(&nodes, entry, "id"));
+      if cid == "" {
+        constraint_problems.push("constraints[].id が無いか空");
+      } else if contains_str(&constraint_ids, cid.clone()) {
+        constraint_problems.push(cat("拘束idが重複している: ", cid.clone()));
+      } else {
+        constraint_ids.push(cid.clone());
+      }
+      let kind = get_str(&nodes, field_idx(&nodes, entry, "kind"));
+      if kind == "face_contact" {
+        let mut allowed = empty_strings();
+        allowed.push("id");
+        allowed.push("kind");
+        allowed.push("a");
+        allowed.push("b");
+        allowed.push("tol_mm");
+        check_unknown(&nodes, entry, &allowed, "constraints[]", &mut unknown_problems);
+        let a = get_str(&nodes, field_idx(&nodes, entry, "a"));
+        let b = get_str(&nodes, field_idx(&nodes, entry, "b"));
+        if a == "" || b == "" || a == b {
+          constraint_problems.push("面接触拘束の a/b は異なるインスタンス名でなければならない");
+        }
+        if !contains_str(&instances, a.clone()) || !contains_str(&instances, b.clone()) {
+          constraint_problems.push("面接触拘束に未知のインスタンスがある");
+        }
+        let tol_idx = field_idx(&nodes, entry, "tol_mm");
+        if !is_num(&nodes, tol_idx) || get_num(&nodes, tol_idx) < 0.0 {
+          constraint_problems.push("面接触拘束の tol_mm は非負の数値でなければならない");
+        }
+      } else if kind == "coaxial" {
+        let mut allowed = empty_strings();
+        allowed.push("id");
+        allowed.push("kind");
+        allowed.push("a");
+        allowed.push("b");
+        allowed.push("tol_mm");
+        allowed.push("tol_deg");
+        check_unknown(&nodes, entry, &allowed, "constraints[]", &mut unknown_problems);
+        let mut side = 0;
+        while side < 2 {
+          let mut side_key = "a";
+          if side == 1 {
+            side_key = "b";
+          }
+          let decl = field_idx(&nodes, entry, side_key);
+          if node_kind(&nodes, decl) != 6 {
+            constraint_problems.push("同軸拘束の a/b は {instance, center_mm} のオブジェクトでなければならない");
+          } else {
+            let mut decl_allowed = empty_strings();
+            decl_allowed.push("instance");
+            decl_allowed.push("center_mm");
+            check_unknown(&nodes, decl, &decl_allowed, "constraints[].a/b", &mut unknown_problems);
+            let instance = get_str(&nodes, field_idx(&nodes, decl, "instance"));
+            if !contains_str(&part_instances, instance.clone()) {
+              constraint_problems.push(cat("同軸拘束の対象は部品インスタンスでなければならない: ", instance.clone()));
+            }
+            let center = arr_items(&nodes, field_idx(&nodes, decl, "center_mm"));
+            if node_kind(&nodes, field_idx(&nodes, decl, "center_mm")) != 5 || center.len() != 2 || !is_num(&nodes, int_at(&center, 0)) || !is_num(&nodes, int_at(&center, 1)) {
+              constraint_problems.push("同軸拘束の center_mm は数値2要素（部品ローカル穴中心 [x, y]）でなければならない");
+            }
+          }
+          side = side + 1;
+        }
+        let tol_idx = field_idx(&nodes, entry, "tol_mm");
+        if !is_num(&nodes, tol_idx) || get_num(&nodes, tol_idx) < 0.0 {
+          constraint_problems.push("同軸拘束の tol_mm は非負の数値でなければならない");
+        }
+        let tol_deg_idx = field_idx(&nodes, entry, "tol_deg");
+        if !is_num(&nodes, tol_deg_idx) || get_num(&nodes, tol_deg_idx) < 0.0 || get_num(&nodes, tol_deg_idx) > 90.0 {
+          constraint_problems.push("同軸拘束の tol_deg は0以上90以下の数値でなければならない");
+        }
+      } else {
+        constraint_problems.push(cat("未知の拘束 kind（face_contact / coaxial）: ", kind.clone()));
+      }
+    }
+    cni = cni + 1;
+  }
+
+  // 効果
+  let effects_idx = field_idx(&nodes, root, "effects");
+  let mut reads = empty_strings();
+  let mut write_formats = empty_strings();
+  let mut network = "";
+  let mut machine_send = false;
+  if node_kind(&nodes, effects_idx) != 6 {
+    effect_problems.push("effects が無いかオブジェクトでない");
+  } else {
+    let mut allowed = empty_strings();
+    allowed.push("reads");
+    allowed.push("writes");
+    allowed.push("network");
+    allowed.push("machine_send");
+    check_unknown(&nodes, effects_idx, &allowed, "effects", &mut unknown_problems);
+    let read_items = arr_items(&nodes, field_idx(&nodes, effects_idx, "reads"));
+    if node_kind(&nodes, field_idx(&nodes, effects_idx, "reads")) != 5 {
+      effect_problems.push("effects.reads は配列でなければならない");
+    }
+    let mut ri = 0;
+    while ri < read_items.len() {
+      let item = int_at(&read_items, ri);
+      if node_kind(&nodes, item) != 4 {
+        effect_problems.push("effects.reads の要素は文字列でなければならない");
+      } else {
+        let read_name = get_str(&nodes, item);
+        if read_name != "spec" && read_name != "parts" && read_name != "external_step" && read_name != "materials" {
+          effect_problems.push(cat("未知の読み取り対象: ", read_name.clone()));
+        }
+        reads.push(read_name.clone());
+      }
+      ri = ri + 1;
+    }
+    if !contains_str(&reads, "spec") {
+      effect_problems.push("effects.reads に spec の宣言が必要");
+    }
+    if !contains_str(&reads, "parts") {
+      effect_problems.push("effects.reads に parts（部品仕様の読み取り）の宣言が必要");
+    }
+    if external.len() > 0 && !contains_str(&reads, "external_step") {
+      effect_problems.push("外部STEPがある場合は effects.reads に external_step の宣言が必要（未宣言の読み取りはしない）");
+    }
+    let write_items = arr_items(&nodes, field_idx(&nodes, effects_idx, "writes"));
+    if node_kind(&nodes, field_idx(&nodes, effects_idx, "writes")) != 5 || write_items.len() == 0 {
+      effect_problems.push("effects.writes は空でない配列でなければならない");
+    }
+    let mut wi = 0;
+    while wi < write_items.len() {
+      let entry = int_at(&write_items, wi);
+      if node_kind(&nodes, entry) != 6 {
+        effect_problems.push("effects.writes の要素はオブジェクトでなければならない");
+      } else {
+        let mut write_allowed = empty_strings();
+        write_allowed.push("format");
+        write_allowed.push("dir");
+        check_unknown(&nodes, entry, &write_allowed, "effects.writes[]", &mut unknown_problems);
+        let format = get_str(&nodes, field_idx(&nodes, entry, "format"));
+        if format != "step" && format != "stl" {
+          effect_problems.push(cat("アセンブリの書き出し形式は step / stl のみ: ", format.clone()));
+        } else if contains_str(&write_formats, format.clone()) {
+          effect_problems.push(cat("書き出し形式が重複している: ", format.clone()));
+        } else {
+          write_formats.push(format.clone());
+        }
+        dir_problems(get_str(&nodes, field_idx(&nodes, entry, "dir")), &mut effect_problems);
+      }
+      wi = wi + 1;
+    }
+    if node_kind(&nodes, field_idx(&nodes, effects_idx, "network")) != 4 {
+      effect_problems.push("effects.network は文字列でなければならない");
+    } else {
+      network = get_str(&nodes, field_idx(&nodes, effects_idx, "network"));
+    }
+    if node_kind(&nodes, field_idx(&nodes, effects_idx, "machine_send")) != 1 {
+      effect_problems.push("effects.machine_send は真偽でなければならない");
+    } else {
+      machine_send = get_bool(&nodes, field_idx(&nodes, effects_idx, "machine_send"));
+    }
+  }
+  let mut rri = 0;
+  while rri < req_reads.len() {
+    if !contains_str(&reads, str_at(&req_reads, rri)) {
+      req_problems.push(cat("要求された読み取りが宣言されていない: ", str_at(&req_reads, rri)));
+    }
+    rri = rri + 1;
+  }
+  let mut rwi = 0;
+  while rwi < req_writes.len() {
+    if !contains_str(&write_formats, str_at(&req_writes, rwi)) {
+      req_problems.push(cat("要求された書き出し形式が宣言されていない: ", str_at(&req_writes, rwi)));
+    }
+    rwi = rwi + 1;
+  }
+
+  finish_check(&mut checks, "required_fields", "stage1", &required_problems, "必須項目がそろっている");
+  finish_check(&mut checks, "unknown_fields", "stage1", &unknown_problems, "未知の項目は無い");
+  finish_check(&mut checks, "units", "stage1", &unit_problems, "単位は length=mm/angle=deg");
+  finish_check(&mut checks, "assembly_parts", "stage1", &part_problems, "部品インスタンスの参照（パス・名前・版・SHA-256）と配置が宣言されている");
+  finish_check(&mut checks, "assembly_external", "stage1", &external_problems, "外部STEP keepout と keepout箱の宣言に問題は無い");
+  finish_check(&mut checks, "assembly_interference", "stage1", &interference_problems, "干渉規定（最小すきま・上書き・接触許可対）が宣言されている");
+  finish_check(&mut checks, "assembly_constraints", "stage1", &constraint_problems, "拘束（同軸・面接触）の宣言に問題は無い");
+  finish_check(&mut checks, "effects", "stage1", &effect_problems, "効果が宣言されている");
+  finish_check(&mut checks, "required_effects", "stage1", &req_problems, "要求効果はすべて宣言されている");
+  if network == "none" && !machine_send {
+    add_check(&mut checks, "effects_approval", "pass", "conformance", "承認境界を要する効果は宣言されていない");
+  } else {
+    add_check(&mut checks, "effects_approval", "unverified", "conformance", "network/machine_send は人間の承認境界が要るため未検証");
+  }
+
+  let mut stage1_fail = false;
+  let mut chi = 0;
+  while chi < checks.len() {
+    match checks.get(chi) {
+      Some(c) => {
+        if c.scope == "stage1" && c.status == "fail" {
+          stage1_fail = true;
+        }
+      }
+      None => {}
+    }
+    chi = chi + 1;
+  }
+  let mut stage1 = "pass";
+  let mut overall = "unverified";
+  let mut conformance_reason = "幾何の生成・干渉測定は段5cの実行で行うため、適合は未検証";
+  let mut code = 0;
+  if stage1_fail {
+    stage1 = "fail";
+    overall = "fail";
+    conformance_reason = "アセンブリ仕様の段1検査が不合格のため適合しない";
+    code = 1;
+  }
+
+  let mut b = empty_nodes();
+  let name_node = b_str(&mut b, name.clone());
+  let version_node = b_str(&mut b, version.clone());
+  let spec_node = copy_node(&mut b, &nodes, root);
+  let checks_node = build_checks_node(&mut b, &checks);
+  let stage1_node = b_str(&mut b, stage1);
+  let overall_node = b_str(&mut b, overall.clone());
+  let conformance_node = b_str(&mut b, overall.clone());
+  let reason_node = b_str(&mut b, conformance_reason);
+  let mut fields = empty_fields();
+  fields.push(JsonField.new("name", name_node));
+  fields.push(JsonField.new("version", version_node));
+  fields.push(JsonField.new("spec", spec_node));
+  fields.push(JsonField.new("checks", checks_node));
+  fields.push(JsonField.new("stage1", stage1_node));
+  fields.push(JsonField.new("overall", overall_node));
+  fields.push(JsonField.new("conformance", conformance_node));
+  fields.push(JsonField.new("conformance_reason", reason_node));
+  let root_node = b_obj(&mut b, fields);
+  let value = JsonValue.new(b, root_node);
+  let json_text = match json.stringify(&value) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "",
+  };
+  return Output { json: json_text, code: code };
+}
+
+fn build_checks_node(b: &mut List<JsonNode>, checks: &List<Check>) -> Int
+  intent "検査結果一覧を出力 JSON のノードにする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut items = empty_ints();
+  let mut i = 0;
+  while i < checks.len() {
+    match checks.get(i) {
+      Some(c) => {
+        let id_node = b_str(&mut b, c.id.clone());
+        let status_node = b_str(&mut b, c.status.clone());
+        let scope_node = b_str(&mut b, c.scope.clone());
+        let reason_node = b_str(&mut b, c.reason.clone());
+        let mut fields = empty_fields();
+        fields.push(JsonField.new("id", id_node));
+        fields.push(JsonField.new("status", status_node));
+        fields.push(JsonField.new("scope", scope_node));
+        fields.push(JsonField.new("reason", reason_node));
+        items.push(b_obj(&mut b, fields));
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return b_arr(&mut b, items);
+}
+
 fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_writes: &List<String>, cat_nodes: &List<JsonNode>, cat_root: Int, cat_error: String) -> Output
   intent "仕様 JSON を検査し、要約と検査結果の JSON と終了コードを返す（材料カタログは cat_nodes/cat_root、読めなかった理由は cat_error）"
   requires none
@@ -2381,7 +3163,10 @@ pub fn main() -> Int
               }
             }
           }
-          let out = evaluate(&nodes, root, &req_reads, &req_writes, &cat_nodes, cat_root, cat_error);
+          let mut out = evaluate(&nodes, root, &req_reads, &req_writes, &cat_nodes, cat_root, cat_error);
+          if get_str(&nodes, field_idx(&nodes, root, "schema")) == "sumitsubo-assembly-v1" {
+            out = evaluate_assembly(&nodes, root, &req_reads, &req_writes);
+          }
           console.log(&out.json);
           process.exit(out.code);
           return out.code;

@@ -8,6 +8,7 @@
 使い方:
   worker.py generate --request <要求JSONファイル>
   worker.py measure  --step <STEPファイル> [--keepout-box <JSON>]
+  worker.py assembly --request <要求JSONファイル>   （段5c）
 
 生成要求 JSON:
   {
@@ -63,6 +64,23 @@ K が解決できていないため DXF を書き出さない）。
   全間隔の最小値を取ると、高さが板厚の2倍未満の場合に壁の残り高さを
   板厚と誤認するため、その方法は使わない。
   平面オフセット一覧もそのまま返すので、取り出し方は検証可能である。
+
+段5c アセンブリ測定（assembly モード）:
+  要求 JSON は instances（part は生成パラメータ、external_step は STEP の
+  パス、keepout_box は箱。part/external は配置 placement
+  {translation_mm, rotation {axis, angle_deg}} を持ち、原点まわりの回転の
+  あと平行移動する）、interference（min_gap_mm、contact_allowed、
+  pair_overrides。前段の絞り込みにだけ使う）、constraints（同軸・面接触）、
+  prune（前段の絞り込みをするか）、outputs（step/stl）を持つ。
+  全部品対について、外形箱の間隔（aabb_gap_mm）を測り、要求すきま以上に
+  離れた対は前段で外す（pruned_by_aabb。外した対は実形状でも必ずすきま
+  以上なので見落としは起きない）。残った対は交差体積・最小距離・最近点・
+  平面接触の面積と法線を測る。接触面積は、向かい合って同一平面にある
+  平面どうしの交差面積の和である（曲面どうしの接触面積は測らず、
+  contact_area_mm2 は 0.0、contact_normal は null になる）。
+  拘束は測定だけを行い（面接触は距離・交差体積・接触面積・法線、
+  同軸は穴軸どうしの距離と角度）、合否は judge.sigil が判定する。
+  keepout_box は書き出すアセンブリ形状には含めない。
 """
 import argparse
 import ctypes
@@ -503,6 +521,437 @@ def cmd_measure(step_path, keepout_box=None):
     return 0
 
 
+# --- 段5c: アセンブリ測定 ---
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _vec3(v, what):
+    if not isinstance(v, list) or len(v) != 3 or any(not _is_num(x) for x in v):
+        raise ValueError(f"{what} は数値3要素が必要: {v!r}")
+    return [float(x) for x in v]
+
+
+def rotation_matrix(axis, angle_deg):
+    """軸＋角度の回転行列（Rodrigues）。配置の点・方向の変換に使う。"""
+    ax = _vec3(axis, "placement.rotation.axis")
+    norm = math.sqrt(sum(x * x for x in ax))
+    if norm <= 0:
+        raise ValueError("placement.rotation.axis は零ベクトルにできない")
+    x, y, z = [v / norm for v in ax]
+    if not _is_num(angle_deg):
+        raise ValueError(f"placement.rotation.angle_deg は数値が必要: {angle_deg!r}")
+    th = math.radians(float(angle_deg))
+    c, s, t = math.cos(th), math.sin(th), 1.0 - math.cos(th)
+    return [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c],
+    ]
+
+
+def placement_transform(placement):
+    """配置（回転行列と平行移動）。原点まわりの回転のあと平行移動する。"""
+    if not isinstance(placement, dict):
+        raise ValueError(f"placement はオブジェクトが必要: {placement!r}")
+    translation = _vec3(placement.get("translation_mm"),
+                         "placement.translation_mm")
+    rotation = placement.get("rotation")
+    if not isinstance(rotation, dict):
+        raise ValueError(f"placement.rotation はオブジェクトが必要: {rotation!r}")
+    matrix = rotation_matrix(rotation.get("axis"), rotation.get("angle_deg"))
+    return matrix, translation
+
+
+def transform_point(matrix, translation, point):
+    return [round(sum(matrix[i][j] * point[j] for j in range(3)) + translation[i], 6)
+            for i in range(3)]
+
+
+def transform_direction(matrix, direction):
+    return [round(sum(matrix[i][j] * direction[j] for j in range(3)), 6)
+            for i in range(3)]
+
+
+def apply_placement(shape, placement):
+    from build123d import Location
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
+
+    matrix, translation = placement_transform(placement)
+    rotation = placement["rotation"]
+    axis = _vec3(rotation.get("axis"), "placement.rotation.axis")
+    norm = math.sqrt(sum(x * x for x in axis))
+    trsf = gp_Trsf()
+    trsf.SetRotation(
+        gp_Ax1(gp_Pnt(0, 0, 0),
+               gp_Dir(axis[0] / norm, axis[1] / norm, axis[2] / norm)),
+        math.radians(float(rotation["angle_deg"])))
+    trsf.SetTranslationPart(gp_Vec(*translation))
+    return shape.moved(Location(trsf)), matrix, translation
+
+
+def shape_aabb(shape):
+    bb = shape.bounding_box()
+    return ([float(bb.min.X), float(bb.min.Y), float(bb.min.Z)],
+            [float(bb.max.X), float(bb.max.Y), float(bb.max.Z)])
+
+
+def aabb_gap(a_min, a_max, b_min, b_max):
+    """軸平行の外形箱どうしの距離（重なる・触れる場合は 0）。"""
+    sq = 0.0
+    for i in range(3):
+        d = max(a_min[i] - b_max[i], b_min[i] - a_max[i], 0.0)
+        sq += d * d
+    return math.sqrt(sq)
+
+
+def contact_pair_names(entry):
+    """contact_allowed の1件（対の配列、または pair を持つオブジェクト）から対を取り出す。"""
+    pair = entry.get("pair") if isinstance(entry, dict) else entry
+    if (isinstance(pair, list) and len(pair) == 2
+            and all(isinstance(x, str) for x in pair)):
+        return pair
+    return None
+
+
+def pair_required_gap(interference, a, b):
+    """対の要求すきま（前段の絞り込み専用。合否判定は judge.sigil が行う）。"""
+    required = interference.get("min_gap_mm", 0.0)
+    for entry in interference.get("pair_overrides", []) or []:
+        if isinstance(entry, dict) and contact_pair_names(entry) is not None:
+            pair = contact_pair_names(entry)
+            if set(pair) == {a, b} and _is_num(entry.get("min_gap_mm")):
+                required = float(entry["min_gap_mm"])
+    for entry in interference.get("contact_allowed", []) or []:
+        pair = contact_pair_names(entry)
+        if pair is not None and set(pair) == {a, b}:
+            required = 0.0
+    return float(required)
+
+
+def planar_contact(shape_a, shape_b):
+    """向かい合って同一平面にある平面どうしの接触面積と法線（a 側）を測る。
+
+    曲面どうしの接触は面積 0.0・法線 null として返す（測れないものを
+    測れたことにしない。判定側は面積・法線の宣言がある場合に扱う）。
+    """
+    from build123d import GeomType
+
+    def planar_faces(shape):
+        faces = []
+        for f in shape.faces():
+            gt = f.geom_type
+            if callable(gt):
+                gt = gt()
+            if gt != GeomType.PLANE:
+                continue
+            try:
+                n = f.normal_at()
+            except Exception:
+                continue
+            faces.append((f, [float(n.X), float(n.Y), float(n.Z)],
+                          [float(f.center().X), float(f.center().Y),
+                           float(f.center().Z)]))
+        return faces
+
+    total = 0.0
+    best_area = 0.0
+    best_normal = None
+    for fa, na, ca in planar_faces(shape_a):
+        for fb, nb, cb in planar_faces(shape_b):
+            dot = sum(na[i] * nb[i] for i in range(3))
+            if dot > -0.999999:
+                continue
+            offset = abs(sum((cb[i] - ca[i]) * na[i] for i in range(3)))
+            if offset > 1e-6:
+                continue
+            common = fa & fb
+            area = float(common.area) if common else 0.0
+            if area > 1e-9:
+                total += area
+                if area > best_area:
+                    best_area = area
+                    best_normal = [round(v, 6) for v in na]
+    return round(total, 6), best_normal
+
+
+def pair_measure(name_a, shape_a, name_b, shape_b, required_gap, prune):
+    a_min, a_max = shape_aabb(shape_a)
+    b_min, b_max = shape_aabb(shape_b)
+    gap = aabb_gap(a_min, a_max, b_min, b_max)
+    result = {
+        "a": name_a,
+        "b": name_b,
+        "pruned_by_aabb": False,
+        "aabb_gap_mm": round(gap, 6),
+        "intersection_volume_mm3": None,
+        "min_distance_mm": None,
+        "closest_points_mm": None,
+        "contact_area_mm2": None,
+        "contact_normal": None,
+    }
+    if prune and gap > 0.0 and gap >= required_gap:
+        # 膨らませた外形箱が重ならない対は、実形状でも要求すきま以上
+        # 離れている（外形箱の距離以下にはならない）ため詳細段を省く。
+        result["pruned_by_aabb"] = True
+        return result
+    common = shape_a.intersect(shape_b)
+    volume = sum(float(s.volume) for s in common.solids()) if common else 0.0
+    result["intersection_volume_mm3"] = round(volume, 6)
+    if volume > 1e-9:
+        result["min_distance_mm"] = 0.0
+        result["contact_area_mm2"] = 0.0
+        return result
+    distance, point_a, point_b = shape_a.distance_to_with_closest_points(shape_b)
+    result["min_distance_mm"] = round(float(distance), 6)
+    result["closest_points_mm"] = [_vec(point_a), _vec(point_b)]
+    if distance <= 1e-9:
+        area, normal = planar_contact(shape_a, shape_b)
+        result["contact_area_mm2"] = area
+        result["contact_normal"] = normal
+    else:
+        result["contact_area_mm2"] = 0.0
+    return result
+
+
+def line_distance(p1, d1, p2, d2):
+    """2直線の距離と角度（度）。方向は単位ベクトル前提で正規化する。"""
+    def unit(d):
+        n = math.sqrt(sum(x * x for x in d))
+        return [x / n for x in d] if n > 0 else [0.0, 0.0, 0.0]
+
+    u, v = unit(d1), unit(d2)
+    dot = max(-1.0, min(1.0, sum(u[i] * v[i] for i in range(3))))
+    angle = math.degrees(math.acos(abs(dot)))
+    w = [p1[i] - p2[i] for i in range(3)]
+    a, b, c = 1.0, dot, 1.0
+    d = sum(u[i] * w[i] for i in range(3))
+    e = sum(v[i] * w[i] for i in range(3))
+    denom = a * c - b * b
+    if abs(denom) < 1e-12:
+        # 平行な直線: 点と直線の距離
+        proj = sum(w[i] * u[i] for i in range(3))
+        dist = math.sqrt(max(0.0, sum(x * x for x in w) - proj * proj))
+    else:
+        sc = (b * e - c * d) / denom
+        tc = (a * e - b * d) / denom
+        closest = [w[i] + sc * u[i] - tc * v[i] for i in range(3)]
+        dist = math.sqrt(sum(x * x for x in closest))
+    return dist, angle
+
+
+def find_hole_axis(shape, matrix, translation, center_mm):
+    """宣言した部品ローカル穴中心（[x, y]、軸はローカル z 方向）に対応する
+    円筒面の軸を、配置後の形状から探す。見つからなければ None。"""
+    if (not isinstance(center_mm, list) or len(center_mm) != 2
+            or any(not _is_num(x) for x in center_mm)):
+        raise ValueError(f"同軸拘束の center_mm は数値2要素が必要: {center_mm!r}")
+    expected_point = transform_point(
+        matrix, translation, [float(center_mm[0]), float(center_mm[1]), 0.0])
+    expected_dir = transform_direction(matrix, [0.0, 0.0, 1.0])
+    measured = measure(shape)
+    best = None
+    for cyl in measured["cylindrical_faces"]:
+        dist, angle = line_distance(
+            expected_point, expected_dir,
+            cyl["axis_location_mm"], cyl["axis_direction"])
+        if angle > 5.0:
+            continue
+        if best is None or dist < best[0]:
+            best = (dist, cyl)
+    if best is None or best[0] > 1.0:
+        return None
+    cyl = best[1]
+    return {
+        "location_mm": cyl["axis_location_mm"],
+        "direction": cyl["axis_direction"],
+        "radius_mm": cyl["radius_mm"],
+    }
+
+
+def constraint_measure(constraint, shapes, transforms):
+    kind = constraint.get("kind")
+    result = {
+        "id": constraint.get("id"),
+        "kind": kind,
+        "a": constraint.get("a"),
+        "b": constraint.get("b"),
+    }
+    if kind == "face_contact":
+        name_a, name_b = constraint.get("a"), constraint.get("b")
+        if name_a not in shapes or name_b not in shapes:
+            raise ValueError(f"面接触拘束のインスタンスが無い: {constraint!r}")
+        measured = pair_measure(name_a, shapes[name_a], name_b, shapes[name_b],
+                                0.0, False)
+        result.update({
+            "intersection_volume_mm3": measured["intersection_volume_mm3"],
+            "min_distance_mm": measured["min_distance_mm"],
+            "closest_points_mm": measured["closest_points_mm"],
+            "contact_area_mm2": measured["contact_area_mm2"],
+            "contact_normal": measured["contact_normal"],
+        })
+        return result
+    if kind == "coaxial":
+        axes = {}
+        for side in ("a", "b"):
+            decl = constraint.get(side)
+            if not isinstance(decl, dict) or decl.get("instance") not in shapes:
+                raise ValueError(f"同軸拘束の {side} が不正: {constraint!r}")
+            name = decl["instance"]
+            matrix, translation = transforms[name]
+            axes[side] = find_hole_axis(shapes[name], matrix, translation,
+                                        decl.get("center_mm"))
+        result["axis_a"] = axes["a"]
+        result["axis_b"] = axes["b"]
+        if axes["a"] is None or axes["b"] is None:
+            result["axis_distance_mm"] = None
+            result["axis_angle_deg"] = None
+        else:
+            dist, angle = line_distance(
+                axes["a"]["location_mm"], axes["a"]["direction"],
+                axes["b"]["location_mm"], axes["b"]["direction"])
+            result["axis_distance_mm"] = round(dist, 6)
+            result["axis_angle_deg"] = round(angle, 6)
+        return result
+    raise ValueError(f"未知の拘束 kind: {kind!r}")
+
+
+def basic_measure(shape):
+    bb_min, bb_max = shape_aabb(shape)
+    is_valid = shape.is_valid
+    if callable(is_valid):
+        is_valid = is_valid()
+    return {
+        "bbox_min_mm": [round(v, 6) for v in bb_min],
+        "bbox_max_mm": [round(v, 6) for v in bb_max],
+        "bbox_size_mm": [round(bb_max[i] - bb_min[i], 6) for i in range(3)],
+        "volume_mm3": round(float(shape.volume), 6),
+        "solid_count": len(shape.solids()),
+        "is_valid": bool(is_valid),
+    }
+
+
+def cmd_assembly(request_path):
+    req = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    instances = req.get("instances")
+    if not isinstance(instances, list) or not instances:
+        raise ValueError("instances は空でない一覧が必要")
+    outputs = req.get("outputs", [])
+    for o in outputs:
+        if o.get("format") not in ("step", "stl"):
+            raise ValueError(f"アセンブリの未対応の書き出し形式: {o.get('format')!r}")
+        if not o.get("path"):
+            raise ValueError("outputs.path が必要")
+    interference = req.get("interference") or {}
+    if not _is_num(interference.get("min_gap_mm")):
+        raise ValueError("interference.min_gap_mm は数値が必要")
+    prune = req.get("prune", True) is not False
+
+    from build123d import Box, Compound, Pos, export_step, export_stl, import_step
+
+    shapes = {}
+    transforms = {}
+    kinds = {}
+    children = []
+    for inst in instances:
+        name = inst.get("instance")
+        kind = inst.get("kind")
+        if not isinstance(name, str) or not name or name in shapes:
+            raise ValueError(f"インスタンス名が不正か重複: {name!r}")
+        if kind == "part":
+            params = inst.get("params") or {}
+            validate_params(params)
+            shape = quiet(build, params)
+        elif kind == "external_step":
+            step_path = inst.get("step_path")
+            if not step_path:
+                raise ValueError(f"external_step の step_path が無い: {name}")
+            shape = quiet(import_step, str(step_path))
+            if len(shape.solids()) == 0:
+                raise ValueError(f"外部STEPから形状が得られなかった: {name}")
+        elif kind == "keepout_box":
+            box = inst.get("box_mm")
+            validate_keepout_box(box)
+            lo, hi = box["min_mm"], box["max_mm"]
+            size = [hi[i] - lo[i] for i in range(3)]
+            shape = Pos(lo[0] + size[0] / 2, lo[1] + size[1] / 2,
+                        lo[2] + size[2] / 2) * Box(*size)
+            shapes[name] = shape
+            transforms[name] = ([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+                                 [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0])
+            kinds[name] = kind
+            continue
+        else:
+            raise ValueError(f"未知のインスタンス kind: {kind!r}")
+        shape, matrix, translation = apply_placement(shape, inst.get("placement"))
+        shape.label = name
+        shapes[name] = shape
+        transforms[name] = (matrix, translation)
+        kinds[name] = kind
+        children.append(shape)
+
+    names = [inst["instance"] for inst in instances]
+    pairs = []
+    for i, name_a in enumerate(names):
+        for name_b in names[i + 1:]:
+            required = pair_required_gap(interference, name_a, name_b)
+            pairs.append(quiet(pair_measure, name_a, shapes[name_a],
+                               name_b, shapes[name_b], required, prune))
+    constraints = [
+        quiet(constraint_measure, c, shapes, transforms)
+        for c in req.get("constraints", []) or []
+    ]
+
+    compound = Compound(label=req.get("name") or "assembly", children=children)
+    result = {
+        "ok": True,
+        "mode": "assembly",
+        "name": req.get("name"),
+        "prune": prune,
+        "generated": basic_measure(compound),
+        "readback": None,
+        "readback_error": None,
+        "files": [],
+        "instances": [
+            dict({"instance": name, "kind": kinds[name]},
+                 **basic_measure(shapes[name]))
+            for name in names
+        ],
+        "pairs": pairs,
+        "constraints": constraints,
+    }
+    step_path = None
+    for o in outputs:
+        path = Path(o["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if o["format"] == "step":
+            quiet(export_step, compound, str(path))
+            step_path = path
+        else:
+            quiet(export_stl, compound, str(path))
+        result["files"].append({
+            "format": o["format"],
+            "path": str(path),
+            "bytes": path.stat().st_size,
+        })
+    if step_path is not None:
+        try:
+            back = quiet(import_step, str(step_path))
+            measured = basic_measure(back)
+            if measured["solid_count"] == 0:
+                result["readback_error"] = "STEP読み戻しで形状が得られなかった（空形状）"
+            else:
+                measured["children"] = sorted(
+                    c.label for c in back.children) if back.children else []
+                result["readback"] = measured
+        except Exception as e:
+            result["readback_error"] = f"{type(e).__name__}: {e}"
+    json.dump(result, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="mode", required=True)
@@ -511,10 +960,14 @@ def main(argv=None):
     mea = sub.add_parser("measure")
     mea.add_argument("--step", required=True)
     mea.add_argument("--keepout-box", help="keepout箱のJSON（min_mm/max_mm）")
+    asm = sub.add_parser("assembly")
+    asm.add_argument("--request", required=True)
     args = ap.parse_args(argv)
     try:
         if args.mode == "generate":
             return cmd_generate(args.request)
+        if args.mode == "assembly":
+            return cmd_assembly(args.request)
         keepout_box = json.loads(args.keepout_box) if args.keepout_box else None
         return cmd_measure(args.step, keepout_box)
     except Exception as e:

@@ -10,6 +10,8 @@
             材料カタログ参照仕様ではカタログ（--materials、既定は
             materials/catalog.json）の SHA-256 と解決結果も含め、verify で
             手元のカタログと照合する（改変で検証が落ちる。段5b）。
+            アセンブリ仕様（段5c）では部品仕様と外部STEP keepout の
+            パス・SHA-256 も含め、verify で手元のファイルと照合する。
   sign      forge-attest sign でマニフェストに署名し、証明（attest）を作る。
   verify    forge-attest verify でマニフェストの署名を検証し、さらに手元の
             仕様・検査結果・生成物を再計算したハッシュとマニフェストの記載を
@@ -57,7 +59,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sumitsubo import catalog_ref, generation_params  # noqa: E402
+from sumitsubo import catalog_ref, generation_params, is_assembly_spec  # noqa: E402
 
 MANIFEST_SCHEMA = "sumitsubo-manifest-v1"
 VERIFY_SCHEMA = "sumitsubo-verify-v1"
@@ -205,7 +207,7 @@ def artifact_path(spec, fmt, name, artifacts_dir):
 
 def result_summary(result):
     result = as_dict(result)
-    keys = ("stage1", "stage2", "stage3", "overall", "conformance")
+    keys = ("stage1", "stage2", "stage3", "stage5c", "overall", "conformance")
     out = {k: result.get(k) for k in keys}
     out["checks"] = [{"id": as_dict(c).get("id"), "scope": as_dict(c).get("scope"),
                       "status": as_dict(c).get("status")}
@@ -213,9 +215,184 @@ def result_summary(result):
     return out
 
 
+# --- アセンブリ（段5c） -------------------------------------------------------
+
+def assembly_ref_file(spec_path, rel_path, what):
+    """アセンブリ仕様からの相対パスで参照ファイルの場所を決める。"""
+    if spec_path is None:
+        raise InputError("アセンブリのマニフェストには仕様ファイルの場所が必要")
+    if not isinstance(rel_path, str) or not rel_path or Path(rel_path).is_absolute():
+        raise InputError(f"{what} のパスが相対パスでない: {rel_path!r}")
+    target = Path(spec_path).resolve().parent / rel_path
+    if target.is_symlink() or not target.is_file():
+        raise InputError(f"{what} が見つからない（またはシンボリックリンク）: {rel_path}")
+    return target
+
+
+def assembly_result_instances(result):
+    assembly = as_dict(result.get("assembly"))
+    return {as_dict(i).get("instance"): as_dict(i)
+            for i in as_list(assembly.get("instances"))}
+
+
+def build_assembly_info(spec, result, spec_path, materials_path):
+    """部品仕様・外部STEPのハッシュを手元のファイルで確かめて束ねる。
+
+    宣言・検査結果・手元のファイルの三者が一致しない場合は束ねない
+    （生成後に参照先が変わった成果物を証明しないため）。
+    """
+    instances = assembly_result_instances(result)
+    part_specs = []
+    material_catalogs = []
+    for part in as_list(spec.get("parts")):
+        part = as_dict(part)
+        ref = as_dict(part.get("spec"))
+        instance = part.get("instance")
+        path = assembly_ref_file(spec_path, ref.get("path"),
+                                 f"部品仕様（{instance}）")
+        digest, size = sha256_file(path)
+        meta = as_dict(instances.get(instance, {}).get("part_spec"))
+        if digest != ref.get("sha256") or meta.get("sha256") != digest:
+            raise InputError(
+                f"部品仕様が宣言・検査結果と一致しない（生成後に変わった）: {instance}")
+        part_specs.append({
+            "instance": instance, "path": ref.get("path"),
+            "name": ref.get("name"), "version": ref.get("version"),
+            "bytes": size, "sha256": digest,
+            "placement": part.get("placement"),
+        })
+        catalog = instances.get(instance, {}).get("material_catalog")
+        if catalog is not None:
+            catalog = as_dict(catalog)
+            cat_path = Path(materials_path) if materials_path \
+                else HERE / "materials" / "catalog.json"
+            if not cat_path.is_file() or cat_path.is_symlink():
+                raise InputError(f"材料カタログが見つからない: {cat_path}")
+            cat_digest, cat_size = sha256_file(cat_path)
+            if catalog.get("sha256") != cat_digest:
+                raise InputError("材料カタログが生成時から変わっている")
+            material_catalogs.append({
+                "instance": instance, "id": catalog.get("id"),
+                "version": catalog.get("version"),
+                "catalog_file": cat_path.name, "bytes": cat_size,
+                "sha256": cat_digest,
+            })
+    external_shapes = []
+    for ext in as_list(spec.get("external")):
+        ext = as_dict(ext)
+        ref = as_dict(ext.get("step"))
+        instance = ext.get("instance")
+        path = assembly_ref_file(spec_path, ref.get("path"),
+                                 f"外部STEP（{instance}）")
+        digest, size = sha256_file(path)
+        meta = as_dict(instances.get(instance, {}).get("external_step"))
+        if digest != ref.get("sha256") or meta.get("sha256") != digest:
+            raise InputError(
+                f"外部STEPが宣言・検査結果と一致しない（生成後に変わった）: {instance}")
+        external_shapes.append({
+            "instance": instance, "path": ref.get("path"),
+            "bytes": size, "sha256": digest,
+            "placement": ext.get("placement"),
+        })
+    info = {
+        "name": spec.get("name"), "version": spec.get("version"),
+        "part_specs": part_specs,
+        "external_shapes": external_shapes,
+        "keepout_boxes": spec.get("keepout_boxes") or [],
+        "interference": spec.get("interference"),
+        "constraints": spec.get("constraints") or [],
+    }
+    if material_catalogs:
+        info["material_catalogs"] = material_catalogs
+    params = {
+        "parts": [{"instance": p["instance"], "placement": p["placement"]}
+                  for p in part_specs],
+        "external": [{"instance": e["instance"], "placement": e["placement"]}
+                     for e in external_shapes],
+        "keepout_boxes": info["keepout_boxes"],
+        "interference": info["interference"],
+        "constraints": info["constraints"],
+    }
+    return info, params
+
+
+def verify_assembly_contents(manifest, spec, result, spec_path, materials_path):
+    """マニフェストのアセンブリ記載と手元の参照ファイルを照合する。"""
+    checks = []
+    info = as_dict(manifest.get("assembly"))
+    instances = assembly_result_instances(result)
+    if not info:
+        checks.append(check("assembly", "fail",
+                            "アセンブリ仕様なのにマニフェストに assembly の記載が無い"))
+        return checks
+    for entry in as_list(info.get("part_specs")):
+        entry = as_dict(entry)
+        instance = entry.get("instance")
+        cid = f"part_spec:{instance}"
+        try:
+            path = assembly_ref_file(spec_path, entry.get("path"),
+                                     f"部品仕様（{instance}）")
+        except InputError as e:
+            checks.append(check(cid, "fail", str(e), entry.get("sha256"), None))
+            continue
+        digest, size = sha256_file(path)
+        meta = as_dict(instances.get(instance, {}).get("part_spec"))
+        ok = (digest == entry.get("sha256") and size == entry.get("bytes")
+              and meta.get("sha256") == digest)
+        checks.append(check(cid, "pass" if ok else "fail",
+                            "部品仕様のハッシュがマニフェストと一致する" if ok
+                            else "部品仕様のハッシュがマニフェストと一致しない（変更された）",
+                            entry.get("sha256"), digest))
+    for entry in as_list(info.get("external_shapes")):
+        entry = as_dict(entry)
+        instance = entry.get("instance")
+        cid = f"external_shape:{instance}"
+        try:
+            path = assembly_ref_file(spec_path, entry.get("path"),
+                                     f"外部STEP（{instance}）")
+        except InputError as e:
+            checks.append(check(cid, "fail", str(e), entry.get("sha256"), None))
+            continue
+        digest, size = sha256_file(path)
+        meta = as_dict(instances.get(instance, {}).get("external_step"))
+        ok = (digest == entry.get("sha256") and size == entry.get("bytes")
+              and meta.get("sha256") == digest)
+        checks.append(check(cid, "pass" if ok else "fail",
+                            "外部STEPのハッシュがマニフェストと一致する" if ok
+                            else "外部STEPのハッシュがマニフェストと一致しない（変更された）",
+                            entry.get("sha256"), digest))
+    for entry in as_list(info.get("material_catalogs")):
+        entry = as_dict(entry)
+        instance = entry.get("instance")
+        cid = f"material_catalog:{instance}"
+        path = Path(materials_path) if materials_path \
+            else HERE / "materials" / "catalog.json"
+        if not path.is_file() or path.is_symlink():
+            checks.append(check(cid, "fail",
+                                f"材料カタログが見つからない: {path}",
+                                entry.get("sha256"), None))
+            continue
+        digest, size = sha256_file(path)
+        ok = digest == entry.get("sha256") and size == entry.get("bytes")
+        checks.append(check(cid, "pass" if ok else "fail",
+                            "材料カタログのハッシュがマニフェストと一致する" if ok
+                            else "材料カタログのハッシュがマニフェストと一致しない（変更された）",
+                            entry.get("sha256"), digest))
+    # 宣言側の参照がマニフェストから欠けていないか
+    declared_parts = {as_dict(p).get("instance") for p in as_list(spec.get("parts"))}
+    listed_parts = {as_dict(p).get("instance") for p in as_list(info.get("part_specs"))}
+    declared_ext = {as_dict(e).get("instance") for e in as_list(spec.get("external"))}
+    listed_ext = {as_dict(e).get("instance") for e in as_list(info.get("external_shapes"))}
+    ok = declared_parts == listed_parts and declared_ext == listed_ext
+    checks.append(check("assembly_ref_list", "pass" if ok else "fail",
+                        "部品仕様・外部STEPの一覧が仕様とマニフェストで一致する" if ok
+                        else "部品仕様・外部STEPの一覧が仕様とマニフェストで一致しない"))
+    return checks
+
+
 # --- manifest ---------------------------------------------------------------
 
-def build_manifest(spec, result, python, artifacts_dir, materials_path=None):
+def build_manifest(spec, result, python, artifacts_dir, materials_path=None, spec_path=None):
     if not isinstance(spec, dict) or not isinstance(result, dict):
         raise InputError("仕様と検査結果は JSON オブジェクトである必要がある")
     if "spec" not in result:
@@ -237,6 +414,30 @@ def build_manifest(spec, result, python, artifacts_dir, materials_path=None):
             raise InputError(f"生成物の大きさが検査結果の記録と違う（生成後に変わった）: {path}")
         artifacts.append({"format": fmt, "name": name, "bytes": size, "sha256": digest})
     artifacts.sort(key=lambda a: (a["format"] or "", a["name"]))
+
+    if is_assembly_spec(spec):
+        # アセンブリ（段5c）: 部品仕様・外部STEPのハッシュを含める。
+        info, params = build_assembly_info(spec, result, spec_path, materials_path)
+        backend = backend_versions(python)
+        return {
+            "schema": MANIFEST_SCHEMA,
+            "part": {"name": spec.get("name"), "version": spec.get("version")},
+            "assembly": info,
+            "spec": {"sha256": sha256_hex(canonical_bytes(spec)), "content": spec},
+            "params": params,
+            "backend": {
+                "name": "build123d",
+                "python": backend["python"],
+                "packages": backend["packages"],
+                "pin_mismatch": backend["pin_mismatch"],
+                "requirements_sha256": requirements_sha256(),
+            },
+            "tool": {"repo": DEFAULT_SOURCE_REPO, "commit": source_commit_of_tool()},
+            "result": dict(result_summary(result),
+                           sha256=sha256_hex(canonical_bytes(result))),
+            "artifacts": artifacts,
+            "identity_note": IDENTITY_NOTE,
+        }
 
     # 材料カタログ（段5b）: 参照仕様ではカタログのハッシュと解決結果を
     # マニフェストに含める。生成後にカタログが変わっていたら束ねない。
@@ -298,7 +499,7 @@ def build_manifest(spec, result, python, artifacts_dir, materials_path=None):
 def cmd_manifest(args):
     spec = read_json(args.spec, "仕様 JSON")
     result = read_json(args.result, "検査結果 JSON")
-    manifest = build_manifest(spec, result, args.python, args.artifacts_dir, args.materials)
+    manifest = build_manifest(spec, result, args.python, args.artifacts_dir, args.materials, args.spec)
     out = Path(args.out)
     try:
         with open(out, "xb") as f:  # 既存は上書きしない（forge-attest と同じ排他的な作成）
@@ -451,6 +652,25 @@ def structure_problems(manifest, spec, result):
                     problems.append(f"マニフェストの artifacts[{i}].{field} が文字列でない")
             if not isinstance(a.get("bytes"), int) or isinstance(a.get("bytes"), bool):
                 problems.append(f"マニフェストの artifacts[{i}].bytes が整数でない")
+    assembly = manifest.get("assembly")
+    if assembly is not None:
+        if not isinstance(assembly, dict):
+            problems.append("マニフェストの assembly が JSON オブジェクトでない")
+        else:
+            for field in ("part_specs", "external_shapes"):
+                entries = assembly.get(field)
+                if not isinstance(entries, list):
+                    problems.append(f"マニフェストの assembly.{field} が JSON 配列でない")
+                else:
+                    for i, e in enumerate(entries):
+                        if not isinstance(e, dict):
+                            problems.append(
+                                f"マニフェストの assembly.{field}[{i}] が JSON オブジェクトでない")
+                            continue
+                        for key in ("instance", "path", "sha256"):
+                            if not isinstance(e.get(key), str):
+                                problems.append(
+                                    f"マニフェストの assembly.{field}[{i}].{key} が文字列でない")
     catalog = manifest.get("material_catalog")
     if catalog is not None:
         if not isinstance(catalog, dict):
@@ -476,7 +696,7 @@ def structure_problems(manifest, spec, result):
     return problems
 
 
-def verify_contents(manifest, spec, result, artifacts_dir, materials_path=None):
+def verify_contents(manifest, spec, result, artifacts_dir, materials_path=None, spec_path=None):
     manifest = as_dict(manifest)
     result = as_dict(result)
     checks = []
@@ -556,6 +776,14 @@ def verify_contents(manifest, spec, result, artifacts_dir, materials_path=None):
                                 else "材料カタログのハッシュがマニフェストと一致しない（変更された）",
                                 m_catalog.get("sha256"), digest))
 
+    if is_assembly_spec(spec) or manifest.get("assembly") is not None:
+        if not is_assembly_spec(spec):
+            checks.append(check("assembly", "fail",
+                                "仕様はアセンブリでないのにマニフェストに assembly の記載がある"))
+        else:
+            checks += verify_assembly_contents(
+                manifest, spec, result, spec_path, materials_path)
+
     for a in as_list(manifest.get("artifacts")):
         a = as_dict(a)
         cid = f"artifact:{a.get('format')}:{a.get('name')}"
@@ -589,7 +817,7 @@ def cmd_verify(args):
     if problems:
         checks.append(check("manifest_structure", "fail",
                             "入力の構造が壊れている: " + "；".join(problems)))
-    checks += verify_contents(manifest, spec, result, args.artifacts_dir, args.materials)
+    checks += verify_contents(manifest, spec, result, args.artifacts_dir, args.materials, args.spec)
     statuses = {c["status"] for c in checks}
     verdict = "fail" if "fail" in statuses else "unverified" if "unverified" in statuses else "pass"
     out = {
