@@ -115,8 +115,8 @@ class GateEnumeration(unittest.TestCase):
             ["test_a.py", "test_b.py", "test_c.py", "test_d.py"],
             "      - run: cd sub && FOO=1 python3 -u test_a.py\n",
             "      - run: true || python3 ./test_b.py; echo done\n",
-            "      - run: |\n        set -e\n        # python3 test_d.py\n"
-            "        python3 test_c.py \\\n          --flag\n",
+            "      - run: |\n          set -e\n          # python3 test_d.py\n"
+            "          python3 test_c.py \\\n            --flag\n",
             "      - name: python3 test_d.py\n        run: echo no\n")
         proc = self.run_check()
         self.assertEqual(proc.returncode, 1)
@@ -151,6 +151,35 @@ class GateEnumeration(unittest.TestCase):
         self.write_runs(
             ["test_a.py"],
             "      - run: >\n          echo skipped\n\n          python3 test_a.py\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_folded_block_ends_at_run_key_depth(self):
+        # 同じステップの後続キー（shell:）をブロック本文に取り込まない。
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: >\n          echo skipped\n          python3 test_a.py\n"
+            "        shell: bash\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          python3 test_a.py\n        shell: bash\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_heredoc_body_is_not_a_command(self):
+        for opener in ("cat <<'EOF'", "cat <<EOF", 'cat <<"EOF"'):
+            with self.subTest(opener=opener):
+                self.write_runs(
+                    ["test_a.py"],
+                    f"      - run: |\n          {opener}\n          python3 test_a.py\n          EOF\n")
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        # 終端の後ろのコマンドは数える。
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          cat <<EOF\n          x\n          EOF\n          python3 test_a.py\n")
         self.assertEqual(self.run_check().returncode, 0)
 
     def test_real_repository_is_consistent(self):

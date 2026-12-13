@@ -11,6 +11,7 @@ workflow の ``run:`` を YAML のスカラーとして復号し、シェルの�
 import argparse
 import json
 import re
+import textwrap
 import sys
 from pathlib import Path
 
@@ -95,7 +96,8 @@ def run_scripts(text):
         value = match.group(2).strip()
         if re.match(r"^[|>][-+0-9]*(\s+#.*)?$", value):
             # ブロックの中身は、``- run:`` ならハイフンの桁、``run:`` ならキーの桁より深くインデントされる。
-            key_indent = len(match.group(1))
+            # ブロックの親はキー自体（``- run:`` なら ``run`` の桁）。同じ桁以下の行（``shell:`` など）で終わる。
+            key_indent = lines[index - 1].index("run:")
             block = []
             while index < len(lines):
                 line = lines[index]
@@ -103,7 +105,7 @@ def run_scripts(text):
                     break
                 block.append(line)
                 index += 1
-            scripts.append(fold(block) if value.startswith(">") else "\n".join(block))
+            scripts.append(fold(block) if value.startswith(">") else textwrap.dedent("\n".join(block)))
         else:
             scripts.append(decode_scalar(value))
     return scripts
@@ -168,10 +170,24 @@ def split_words(line):
     return commands
 
 
+HEREDOC = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+
+
 def commands(script):
-    """スクリプトを単純コマンドの語の列にする（行末の ``\\`` は次の行につなぐ）。"""
+    """スクリプトを単純コマンドの語の列にする（行末の ``\\`` は次の行につなぐ）。
+
+    ヒアドキュメントの本文（開始行の ``<<WORD`` から終端の ``WORD`` まで）はコマンドではないので読み飛ばす。
+    """
+    pending = []  # (終端語, <<- か)
     for line in re.sub(r"\\\n", " ", script).splitlines():
+        if pending:
+            word, dash = pending[0]
+            if (line.strip() if dash else line) == word:
+                pending.pop(0)
+            continue
         yield from split_words(line)
+        for match in HEREDOC.finditer(line):
+            pending.append((match.group(2) or match.group(3) or match.group(4), bool(match.group(1))))
 
 
 def tests_run_by(words):
