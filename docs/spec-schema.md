@@ -38,7 +38,7 @@
 | `effects.machine_send` | 必須 | 真偽 | 製造機への直接送信。真の場合は人間の承認境界が必須（ADR 0001 決定 7） |
 | `datums` | 任意 | 一覧 | データム宣言 `{id, feature}`（段5d、ADR 0006 決定5）。`feature` は型が定める名前つき形状要素（例 `base.bottom`、`hole:mount_holes`） |
 | `geometric_tolerances` | 任意 | 一覧 | 幾何公差宣言 `{id, kind, feature, value_mm, datums, zone}`（段5d）。種類は平面度・平行度・直角度・位置度・同軸度の5種。現物が公差内かは製造後検査の領域で未検証と明示する |
-| `pmi` | 任意 | オブジェクト | AP242意味的PMIの明示宣言（段5e、ADR 0006 決定7）。存在自体が宣言で、`{}` でよい。許可キーは `notes`（注記自由文の配列）と `graphical`（図形PMI要求の真偽）のみ。宣言仕様だけSTEPをAP242で書き出し、宣言なしとアセンブリはAP214のまま。`effects.writes` への `step` 宣言が必須。注記・図形PMIは書けず、要求したら未検証 |
+| `pmi` | 任意 | オブジェクト | AP242意味的PMIの明示宣言（段5e、ADR 0006 決定7）。存在自体が宣言で、`{}` でよい。許可キーは `notes`（注記自由文の配列）と `graphical`（図形PMI要求の真偽）のみ。宣言仕様だけSTEPをAP242で書き出し、宣言なしの部品はAP214のまま。`effects.writes` への `step` 宣言が必須。注記・図形PMIは書けず、要求したら未検証 |
 
 規則:
 
@@ -418,7 +418,7 @@ part mounting_bracket {
   仕様に `pmi` は宣言できません（未知項目として弾かれます）。
 - 書き出し先の決定（未決定事項3）: `pmi` 宣言仕様だけAP242
   （`FILE_SCHEMA` は `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`）で
-  書き出し、宣言なし仕様とアセンブリは従来どおりAP214のままです。
+  書き出し、宣言なしの部品は従来どおりAP214のままです。
   仕様に書いていない出力形式変更はしません。
 - 書ける項目（実測、OCCT 8.0.1）: 宣言寸法と板厚の寸法公差
   （板厚はサイズ寸法でなく2面間の線形距離寸法。付着面対応は
@@ -455,8 +455,7 @@ part mounting_bracket {
   無い場合も書いていない旨を任意の未検証で明示します。付着面対応の
   無い寸法id、密度未宣言時の材料（0で代用しません）も未検証です。
   他の読み手（NIST STEP File Analyzer等）での解釈は未検証として
-  任意の未検証チェックで明示します。アセンブリのAP242往復と
-  アセンブリ内部品へのPMIも未検証です（アセンブリ結果の
+  任意の未検証チェックで明示します。アセンブリ内部品へのPMIも未検証です（アセンブリ結果の
   `stage5e` は `unverified`）。
 - 正常例は `examples/mounting_bracket_pmi.json`、
   `examples/round_flange.json`、`examples/stepped_shaft.json`、壊した例は
@@ -618,3 +617,25 @@ part mounting_bracket {
 contact_allowed でも独立に constraint:<id> で判定します。宣言が一件もなければ
 fastener_gap は unverified（optional）です。未指定の穴、全長の貫通、ねじ山、
 製造公差の組合せ、はめあい等級は検証しません。
+
+## 段6c アセンブリのAP242往復
+
+`sumitsubo-assembly-v1` の任意トップレベル項目 `"ap242": {}` は
+空オブジェクトの存在自体が宣言です。部品単体の `pmi` とは独立です。
+未知キー・別の型・`effects.writes` の `step` 欠落は段1で不合格です。
+形式名は `step` のままで、`--format ap242` は使えません。
+宣言なしのSTEPはAP214です。正常例は [assembly_ap242.json](../examples/assembly_ap242.json) です。
+
+- `assembly_ap242` は実ファイルの FILE_SCHEMA と読み戻しの有無を検査します。
+- 部品・外部STEPの製品名は `sumitsubo_` に JSON 配列
+  `[instance, spec]` の UTF-8 バイト列の十六進表記を付けます。外部STEPの
+  第2要素は null です。これは本ツールの符号化規約です。
+  `ap242_ref:<instance>:<key>` は部品の path、name、version、sha256 を個別に照合します。
+- `ap242_translation:<instance>` と `ap242_rotation:<instance>` は部品・外部STEPの
+  読み戻し形状の配置を宣言と比較します。平行移動は各軸 0.001 mm、
+  回転は単位四元数の各成分 0.000001 以内（全成分の符号反転を許容）を
+  実装上の許容差とします。以上の不一致は総合不合格です。
+- 締結部品とkeepout箱は占有検査専用です。締結部品の参照・配置、
+  アセンブリ内部品と締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
+  書き出しと読み戻しは同じOCCTを使い、他の読み手での解釈は未検証です。
+  これらの限界は任意の未検証チェックで示します。

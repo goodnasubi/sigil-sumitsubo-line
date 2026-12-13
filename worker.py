@@ -113,7 +113,7 @@ K が解決できていないため DXF を書き出さない）。
   渡すとファイルの lower_bound の符号が反転する実測のため、負値は
   受け付けない）。注記自由文と図形PMIは書かない（注記は OCCT XDE
   では STEP に書けない実測。要求は pmi_write に記録し、判定側で
-  未検証になる）。PMI宣言の無い部品とアセンブリは従来どおり AP214
+  未検証になる）。PMI宣言の無い部品とap242宣言の無いアセンブリは従来どおり AP214
   （ADR 0006 未決定事項3の決定）。
   読み戻しは STEPCAFControl_Reader.SetGDTMode(True) で行い、項目ごとの
   種類・値・許容差・データム参照・付着面幾何、材料、検証特性
@@ -2116,6 +2116,47 @@ def basic_measure(shape):
     }
 
 
+def export_assembly_ap242(compound, path):
+    """段5eと同じく、スキーマ設定後に writer を生成する。"""
+    from build123d import Unit
+    from build123d.exporters3d import _create_xde
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.Interface import Interface_Static
+    from OCP.STEPCAFControl import STEPCAFControl_Controller, STEPCAFControl_Writer
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.XSControl import XSControl_WorkSession
+
+    doc = _create_xde(compound, Unit.MM, auto_naming=True)
+    STEPCAFControl_Controller.Init_s()
+    previous = Interface_Static.CVal_s("write.step.schema")
+    try:
+        if not Interface_Static.SetCVal_s("write.step.schema", "AP242DIS"):
+            raise ValueError("AP242DIS を設定できない")
+        writer = STEPCAFControl_Writer(XSControl_WorkSession(), False)
+        writer.SetNameMode(True)
+        if not writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs):
+            raise ValueError("アセンブリのSTEP変換に失敗")
+        if writer.Write(str(path)) != IFSelect_ReturnStatus.IFSelect_RetDone:
+            raise ValueError("アセンブリのAP242書き出しに失敗")
+    finally:
+        Interface_Static.SetCVal_s("write.step.schema", previous)
+
+
+def read_assembly_components(back):
+    """参照は製品名から、配置は読み戻した実形状の Location から採る。"""
+    components = []
+    for child in back.children:
+        if not child.label.startswith("sumitsubo_"):
+            raise ValueError(f"部品参照ラベルが無い: {child.label}")
+        name, ref = json.loads(bytes.fromhex(child.label.removeprefix("sumitsubo_")))
+        trsf = child.wrapped.Location().Transformation()
+        q = trsf.GetRotation()
+        components.append({"instance": name, "spec": ref,
+                           "translation_mm": list(trsf.TranslationPart().Coord()),
+                           "quaternion": [q.X(), q.Y(), q.Z(), q.W()]})
+    return components
+
+
 def cmd_assembly(request_path):
     req = json.loads(Path(request_path).read_text(encoding="utf-8"))
     instances = req.get("instances")
@@ -2204,8 +2245,17 @@ def cmd_assembly(request_path):
             continue
         else:
             raise ValueError(f"未知のインスタンス kind: {kind!r}")
+        if "ap242" in req:
+            # 元の Location ごと形状を内包し、製品の Location は宣言配置だけにする。
+            # children を持たない葉にして、無名の子への製品名継承・連番化も防ぐ。
+            shape = Compound([shape])
         shape, matrix, translation = apply_placement(shape, inst.get("placement"))
-        shape.label = name
+        if "ap242" in req:
+            # STEP製品名の文字置換を避ける。外部STEPの参照は対象外。
+            payload = json.dumps([name, inst.get("spec")], ensure_ascii=False)
+            shape.label = "sumitsubo_" + payload.encode().hex()
+        else:
+            shape.label = name
         shapes[name] = shape
         transforms[name] = (matrix, translation)
         kinds[name] = kind
@@ -2250,7 +2300,10 @@ def cmd_assembly(request_path):
         path = Path(o["path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         if o["format"] == "step":
-            quiet(export_step, compound, str(path))
+            if "ap242" in req:
+                quiet(export_assembly_ap242, compound, path)
+            else:
+                quiet(export_step, compound, str(path))
             step_path = path
         else:
             quiet(export_stl, compound, str(path))
@@ -2266,8 +2319,12 @@ def cmd_assembly(request_path):
             if measured["solid_count"] == 0:
                 result["readback_error"] = "STEP読み戻しで形状が得られなかった（空形状）"
             else:
-                measured["children"] = sorted(
-                    c.label for c in back.children) if back.children else []
+                if "ap242" in req:
+                    measured["file_schema"] = _step_text_pmi(step_path)["file_schema"]
+                    measured["components"] = read_assembly_components(back)
+                    measured["children"] = sorted(c["instance"] for c in measured["components"])
+                else:
+                    measured["children"] = sorted(c.label for c in back.children)
                 result["readback"] = measured
         except Exception as e:
             result["readback_error"] = f"{type(e).__name__}: {e}"

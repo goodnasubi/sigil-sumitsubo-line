@@ -3968,6 +3968,76 @@ fn j_same_pair(names: &List<String>, a: String, b: String) -> Bool
   return (x.clone() == a.clone() && y.clone() == b.clone()) || (x.clone() == b.clone() && y.clone() == a.clone());
 }
 
+fn j_numeric_vector(nodes: &List<JsonNode>, idx: Int, size: Int) -> Bool
+  intent "欠測をゼロとして扱わない"
+  requires none
+  ensures none
+  effects none
+{
+  let items = arr_items(&nodes, idx);
+  if items.len() != size {
+    return false;
+  }
+  let mut i = 0;
+  while i < size {
+    if !is_num(&nodes, int_at(&items, i)) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn j_rotation_matches(sn: &List<JsonNode>, rotation: Int, mn: &List<JsonNode>, q: Int) -> Bool
+  intent "宣言軸角を単位四元数に変換し、読み戻した回転と符号反転を許して照合する"
+  requires none
+  ensures none
+  effects none
+{
+  let axis = field_idx(&sn, rotation, "axis");
+  if !j_numeric_vector(&sn, axis, 3) || !j_numeric_vector(&mn, q, 4) || !is_num(&sn, field_idx(&sn, rotation, "angle_deg")) {
+    return false;
+  }
+  let norm = j_sqrt(j_vec_dot(&sn, axis, axis));
+  if norm <= 0.0 {
+    return false;
+  }
+  // 大きな角度でも反復回数を対数に抑え、半角を ±90度に収める。
+  let angle = num_field(&sn, rotation, "angle_deg");
+  let mut deg = fabs(angle);
+  let mut period = 360.0;
+  while period <= deg / 2.0 {
+    period = period * 2.0;
+  }
+  while period >= 360.0 {
+    if deg >= period {
+      deg = deg - period;
+    }
+    period = period / 2.0;
+  }
+  if deg > 180.0 {
+    deg = deg - 360.0;
+  }
+  if angle < 0.0 {
+    deg = 0.0 - deg;
+  }
+  let w = j_cos_deg(fabs(deg) / 2.0);
+  let mut scale = j_cos_deg(90.0 - fabs(deg) / 2.0) / norm;
+  if deg < 0.0 {
+    scale = 0.0 - scale;
+  }
+  let mut same = fabs(w - arr_num(&mn, q, 3)) <= 0.000001;
+  let mut flipped = fabs(w + arr_num(&mn, q, 3)) <= 0.000001;
+  let mut i = 0;
+  while i < 3 {
+    let expected = scale * arr_num(&sn, axis, i);
+    same = same && fabs(expected - arr_num(&mn, q, i)) <= 0.000001;
+    flipped = flipped && fabs(expected + arr_num(&mn, q, i)) <= 0.000001;
+    i = i + 1;
+  }
+  return same || flipped;
+}
+
 fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
   intent "アセンブリ仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
   requires none
@@ -4177,6 +4247,99 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     }
     wi = wi + 1;
   }
+  let ap242 = field_idx(&sn, sroot, "ap242");
+  let schema = get_str(&mn, field_idx(&mn, readback, "file_schema"));
+  if ap242 >= 0 || j_has_prefix(schema.clone(), "AP242_") {
+    let measured_schema = b_str(&mut b, schema.clone());
+    let declared_schema = b_bool(&mut b, ap242 >= 0);
+    let ap242_keys = obj_keys(&sn, ap242);
+    if node_kind(&sn, ap242) == 6 && ap242_keys.len() == 0 && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
+      add_jcheck(&mut checks, "assembly_ap242", "pass", "stage6c", "STEPのFILE_SCHEMAがap242宣言と一致する", measured_schema, declared_schema);
+    } else {
+      add_jcheck(&mut checks, "assembly_ap242", "fail", "stage6c", "ap242が空オブジェクトでないか、stepの宣言が無いか、AP242の読み戻しを確認できない", measured_schema, declared_schema);
+    }
+    let components = arr_items(&mn, field_idx(&mn, readback, "components"));
+    let mut ai = 0;
+    while ai < parts.len() + external.len() {
+      let mut item = -1;
+      if ai < parts.len() {
+        item = int_at(&parts, ai);
+      } else {
+        item = int_at(&external, ai - parts.len());
+      }
+      let name = get_str(&sn, field_idx(&sn, item, "instance"));
+      let mut component = -1;
+      let mut ci = 0;
+      while ci < components.len() {
+        let candidate = int_at(&components, ci);
+        if get_str(&mn, field_idx(&mn, candidate, "instance")) == name.clone() {
+          component = candidate;
+        }
+        ci = ci + 1;
+      }
+      let placement = field_idx(&sn, item, "placement");
+      let t = field_idx(&mn, component, "translation_mm");
+      let target = field_idx(&sn, placement, "translation_mm");
+      let mut aligned = j_numeric_vector(&mn, t, 3) && j_numeric_vector(&sn, target, 3);
+      let mut k = 0;
+      while k < 3 {
+        if fabs(arr_num(&mn, t, k) - arr_num(&sn, target, k)) > 0.001 {
+          aligned = false;
+        }
+        k = k + 1;
+      }
+      let tm = copy_node(&mut b, &mn, t);
+      let td = copy_node(&mut b, &sn, target);
+      let tid = cat("ap242_translation:", name.clone());
+      if aligned {
+        add_jcheck(&mut checks, tid, "pass", "stage6c", "平行移動が各軸0.001 mm以内で一致", tm, td);
+      } else {
+        add_jcheck(&mut checks, tid, "fail", "stage6c", "平行移動が欠落または宣言と不一致", tm, td);
+      }
+      let q = field_idx(&mn, component, "quaternion");
+      let rotation = field_idx(&sn, placement, "rotation");
+      let qm = copy_node(&mut b, &mn, q);
+      let qd = copy_node(&mut b, &sn, rotation);
+      let qid = cat("ap242_rotation:", name.clone());
+      if j_rotation_matches(&sn, rotation, &mn, q) {
+        add_jcheck(&mut checks, qid, "pass", "stage6c", "読み戻した回転が宣言軸角と一致", qm, qd);
+      } else {
+        add_jcheck(&mut checks, qid, "fail", "stage6c", "回転が欠落または宣言軸角と不一致", qm, qd);
+      }
+      if ai < parts.len() {
+        let actual = field_idx(&mn, component, "spec");
+        let expected = field_idx(&sn, item, "spec");
+        let mut keys = empty_strings();
+        keys.push("path");
+        keys.push("name");
+        keys.push("version");
+        keys.push("sha256");
+        let mut ri = 0;
+        while ri < keys.len() {
+          let key = j_str_at(&keys, ri);
+          let m = field_idx(&mn, actual, key.clone());
+          let d = field_idx(&sn, expected, key.clone());
+          let rm = copy_node(&mut b, &mn, m);
+          let rd = copy_node(&mut b, &sn, d);
+          let rid = cat3("ap242_ref:", name.clone(), cat(":", key.clone()));
+          if node_kind(&mn, m) == 4 && get_str(&mn, m) == get_str(&sn, d) {
+            add_jcheck(&mut checks, rid, "pass", "stage6c", cat("製品名から読み戻した部品仕様参照が一致: ", key.clone()), rm, rd);
+          } else {
+            add_jcheck(&mut checks, rid, "fail", "stage6c", cat("部品仕様参照が欠落または不一致: ", key.clone()), rm, rd);
+          }
+          ri = ri + 1;
+        }
+      }
+      ai = ai + 1;
+    }
+    let reader_value = b_null(&mut b);
+    add_jcheck(&mut checks, "ap242_reader", "unverified", "optional", "書き出し・読み戻しは同じOCCT基盤。他の読み手での解釈は未検証", reader_value, b_null(&mut b));
+    if fasteners.len() > 0 {
+      let fastener_value = b_null(&mut b);
+      add_jcheck(&mut checks, "ap242_fasteners", "unverified", "optional", "締結部品は占有検査専用。参照と配置のSTEP往復は未検証", fastener_value, b_null(&mut b));
+    }
+  }
+
   let mut rt_measured = b_null(&mut b);
   if has_readback {
     rt_measured = copy_node(&mut b, &mn, readback);
@@ -4616,7 +4779,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   add_jcheck(&mut checks, "part_conformance", "unverified", "optional", "部品単体の段2・段3適合はこのアセンブリ実行では未検証（部品仕様は段1検査とハッシュ照合のみ）", pc_measured, pc_declared);
   let pmi_asm_measured = b_null(&mut b);
   let pmi_asm_declared = b_null(&mut b);
-  add_jcheck(&mut checks, "pmi", "unverified", "optional", "アセンブリのAP242往復とアセンブリ内部品へのPMIは未検証（アセンブリSTEPはAP214。PMIは部品単体のpmi宣言仕様だけ）", pmi_asm_measured, pmi_asm_declared);
+  add_jcheck(&mut checks, "pmi", "unverified", "optional", "アセンブリ内部品・締結部品のPMI、注記自由文・図形PMIは未検証", pmi_asm_measured, pmi_asm_declared);
 
   let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
   let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
