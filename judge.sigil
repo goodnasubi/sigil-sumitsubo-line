@@ -13,6 +13,10 @@ module judge
 // 材料カタログ参照仕様では測定JSONに載るカタログ解決値（段1チェッカが
 // 明示宣言と照合済み）を、非参照仕様では従来近似K=0.5を使う。K値の
 // 妥当性は未検証であり、範囲外・明示宣言なしのKは unverified とする。
+// 段5dは幾何公差（datums/geometric_tolerances）のモデル上検査で、
+// 付着先・データムの種類適合と公称幾何関係の矛盾を名前つき形状要素の
+// 測定で照合する（scope=stage5d、必須）。現物が公差内かは製造後検査の
+// 領域として scope=optional の unverified で明示する。
 // 検査できない項目は unverified と明示し、合格と偽らない。
 // 測定誤差の許容幅は 1e-6 mm の固定値とし、宣言公差には紛れ込ませない
 // （公差範囲の外側に 1e-6 mm だけ足して比較する）。
@@ -553,6 +557,101 @@ fn wall_within_tol(mn: &List<JsonNode>, readback: Int, sn: &List<JsonNode>, thic
     return true;
   }
   return within_tol(get_num(&mn, wall_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus"));
+}
+
+// --- 段5d: 幾何公差のモデル上検査（ADR 0006 決定5・未決定事項1/6の決定） ---
+// モデル上検査（付着先・データムの種類適合、公称幾何関係の矛盾）は
+// 宣言があれば必須集合（scope=stage5d）に入れ、不合格なら総合も fail。
+// 現物が公差内かは製造後検査の領域で、scope=optional の unverified
+// として明示し、総合判定は落とさない（合格と偽らない）。
+
+fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -> String
+  intent "名前つき形状要素の種類（plane / hole / 空=存在しない）。型が定める表（段5d）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut planes = empty_strings();
+  if part_type == "l_bracket" {
+    planes.push("base.bottom");
+    planes.push("base.top");
+    planes.push("base.front");
+    planes.push("wall.outer");
+    planes.push("wall.inner");
+    planes.push("wall.top");
+    planes.push("end.x0");
+    planes.push("end.x1");
+  } else if part_type == "flat_panel" {
+    planes.push("panel.bottom");
+    planes.push("panel.top");
+    planes.push("panel.edge_x0");
+    planes.push("panel.edge_x1");
+    planes.push("panel.edge_y0");
+    planes.push("panel.edge_y1");
+  }
+  if j_contains_str(&planes, feature.clone()) {
+    return "plane";
+  }
+  let mut i = 0;
+  while i < hole_ids.len() {
+    match hole_ids.get(i) {
+      Some(hid) => {
+        if feature == cat("hole:", hid.clone()) {
+          return "hole";
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+fn j_find_named(nodes: &List<JsonNode>, readback: Int, name: String) -> Int
+  intent "測定結果 named_features から名前で形状要素を探す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let items = arr_items(&nodes, field_idx(&nodes, readback, "named_features"));
+  let mut i = 0;
+  while i < items.len() {
+    let item = int_at(&items, i);
+    if get_str(&nodes, field_idx(&nodes, item, "name")) == name {
+      return item;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn j_vec_dot(nodes: &List<JsonNode>, a: Int, b: Int) -> Float
+  intent "3要素配列どうしの内積"
+  requires none
+  ensures none
+  effects none
+{
+  return arr_num(&nodes, a, 0) * arr_num(&nodes, b, 0)
+    + arr_num(&nodes, a, 1) * arr_num(&nodes, b, 1)
+    + arr_num(&nodes, a, 2) * arr_num(&nodes, b, 2);
+}
+
+fn j_find_datum(nodes: &List<JsonNode>, root: Int, datum_id: String) -> Int
+  intent "仕様 datums から id でデータム宣言を探す（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  let items = arr_items(&nodes, field_idx(&nodes, root, "datums"));
+  let mut i = 0;
+  while i < items.len() {
+    let item = int_at(&items, i);
+    if get_str(&nodes, field_idx(&nodes, item, "id")) == datum_id {
+      return item;
+    }
+    i = i + 1;
+  }
+  return -1;
 }
 
 fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
@@ -1420,6 +1519,404 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     }
   }
 
+  // --- 幾何公差（段5d、ADR 0006 決定5） ---
+  // 宣言ごとに付着先・データムの種類適合と公称幾何関係を、worker が
+  // 実形状から特定した名前つき形状要素（named_features）の測定で照合する。
+  let geo_decl_idx = field_idx(&sn, sroot, "geometric_tolerances");
+  let geo_items = arr_items(&sn, geo_decl_idx);
+  let mut geo_hole_ids = empty_strings();
+  let mut geo_hole_postols = empty_floats();
+  let mut geo_hole_counts = empty_ints();
+  let mut ghi = 0;
+  while ghi < hole_groups.len() {
+    let g = int_at(&hole_groups, ghi);
+    geo_hole_ids.push(get_str(&sn, field_idx(&sn, g, "id")));
+    geo_hole_postols.push(num_field(&sn, g, "position_tol_mm"));
+    geo_hole_counts.push(arr_items(&sn, field_idx(&sn, g, "centers_mm")).len());
+    ghi = ghi + 1;
+  }
+  if geo_decl_idx >= 0 && node_kind(&sn, geo_decl_idx) != 5 {
+    let gm = b_null(&mut b);
+    let gd = copy_node(&mut b, &sn, geo_decl_idx);
+    add_jcheck(&mut checks, "geometric_tolerances", "fail", "stage5d", "geometric_tolerances は配列でなければならない", gm, gd);
+  } else if geo_items.len() == 0 {
+    let gm = b_null(&mut b);
+    let gd = b_null(&mut b);
+    add_jcheck(&mut checks, "geometric_tolerances", "unverified", "optional", "geometric_tolerances 未宣言のため幾何公差のモデル上検査は未検証", gm, gd);
+  } else {
+    let mut gi2 = 0;
+    while gi2 < geo_items.len() {
+      let tol = int_at(&geo_items, gi2);
+      let gid = get_str(&sn, field_idx(&sn, tol, "id"));
+      let gkind = get_str(&sn, field_idx(&sn, tol, "kind"));
+      let gfeature = get_str(&sn, field_idx(&sn, tol, "feature"));
+      let gvalue = num_field(&sn, tol, "value_mm");
+      let mut problems = empty_strings();
+      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality";
+      if gid == "" {
+        problems.push("geometric_tolerances に id が無いか空の要素がある");
+      }
+      if !known_kind {
+        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality）")));
+      }
+      if !is_num(&sn, field_idx(&sn, tol, "value_mm")) || gvalue <= 0.0 {
+        problems.push("value_mm は正の数値でなければならない");
+      }
+      if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
+        problems.push("zone: diameter（直径公差域）の明示が必要");
+      }
+      let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids);
+      if fkind == "" {
+        problems.push(cat("feature が型の名前つき形状要素に無い: ", gfeature.clone()));
+      } else if known_kind {
+        if (gkind == "flatness" || gkind == "parallelism") && fkind != "plane" {
+          problems.push(cat("付着先は平面でなければならない: ", gfeature.clone()));
+        }
+        if (gkind == "position" || gkind == "coaxiality") && fkind != "hole" {
+          problems.push(cat("付着先は穴（hole:<穴id>）でなければならない: ", gfeature.clone()));
+        }
+      }
+      // 位置度と position_tol_mm の等価（未決定事項6の決定）
+      if gkind == "position" && fkind == "hole" && gvalue > 0.0 {
+        let mut hi2 = 0;
+        while hi2 < geo_hole_ids.len() {
+          match geo_hole_ids.get(hi2) {
+            Some(hid) => {
+              if gfeature == cat("hole:", hid.clone())
+                && fabs(gvalue - 2.0 * float_at(&geo_hole_postols, hi2)) > 0.000000001 {
+                problems.push("位置度の value_mm は holes[].position_tol_mm の2倍と等価でなければならない");
+              }
+            }
+            None => {}
+          }
+          hi2 = hi2 + 1;
+        }
+      }
+      // データム参照の解決
+      let ref_items = arr_items(&sn, field_idx(&sn, tol, "datums"));
+      let mut datum_feature_names = empty_strings();
+      let mut datum_kinds = empty_strings();
+      let mut rj = 0;
+      while rj < ref_items.len() {
+        let ref_id = get_str(&sn, int_at(&ref_items, rj));
+        let decl = j_find_datum(&sn, sroot, ref_id.clone());
+        if decl < 0 {
+          problems.push(cat("データムが未定義: ", ref_id.clone()));
+          datum_feature_names.push("");
+          datum_kinds.push("");
+        } else {
+          let dfeature = get_str(&sn, field_idx(&sn, decl, "feature"));
+          let dkind = j_feature_kind(part_type.clone(), dfeature.clone(), &geo_hole_ids);
+          if dkind == "" {
+            problems.push(cat3("データム ", ref_id.clone(), cat(" の feature が型の名前つき形状要素に無い: ", dfeature.clone())));
+          }
+          if dfeature == gfeature {
+            problems.push("データムが付着先自身を指している");
+          }
+          if known_kind && dkind != "" {
+            if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position") && dkind != "plane" {
+              problems.push(cat("データムは平面でなければならない: ", ref_id.clone()));
+            }
+            if gkind == "coaxiality" && dkind != "hole" {
+              problems.push(cat("データムは穴（hole:<穴id>）でなければならない: ", ref_id.clone()));
+            }
+          }
+          datum_feature_names.push(dfeature);
+          datum_kinds.push(dkind);
+        }
+        rj = rj + 1;
+      }
+      if known_kind {
+        if gkind == "flatness" && ref_items.len() != 0 {
+          problems.push("平面度にはデータムを宣言できない");
+        }
+        if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality") && ref_items.len() != 1 {
+          problems.push("データムがちょうど1つ必要");
+        }
+        if gkind == "position" && (ref_items.len() < 1 || ref_items.len() > 3) {
+          problems.push("位置度にはデータムが1〜3つ必要");
+        }
+      }
+      // 測定形状要素と公称幾何関係
+      let mut feature_meas = -1;
+      let mut datum_meas_nodes = empty_ints();
+      let mut relation_dot = 0.0;
+      let mut has_relation_dot = false;
+      let mut max_center_dev = 0.0;
+      let mut has_center_dev = false;
+      if !has_readback {
+        problems.push("読み戻し測定が無いため名前つき形状要素を照合できない");
+      } else {
+        feature_meas = j_find_named(&mn, readback, gfeature.clone());
+        if feature_meas < 0 {
+          problems.push(cat("名前つき形状要素を実形状から特定できなかった: ", gfeature.clone()));
+        } else {
+          let meas_kind = get_str(&mn, field_idx(&mn, feature_meas, "kind"));
+          if (fkind == "plane" && meas_kind != "plane")
+            || (fkind == "hole" && meas_kind != "hole_group") {
+            problems.push(cat("測定した形状要素の種類が宣言と合わない: ", gfeature.clone()));
+          }
+        }
+        let mut dj = 0;
+        while dj < datum_feature_names.len() {
+          match datum_feature_names.get(dj) {
+            Some(dname) => {
+              if dname.clone() == "" {
+                datum_meas_nodes.push(-1);
+              } else {
+                let dm = j_find_named(&mn, readback, dname.clone());
+                if dm < 0 {
+                  problems.push(cat("データムの形状要素を実形状から特定できなかった: ", dname.clone()));
+                }
+                datum_meas_nodes.push(dm);
+              }
+            }
+            None => {
+              datum_meas_nodes.push(-1);
+            }
+          }
+          dj = dj + 1;
+        }
+        // 公称関係: 理想形状の法線・軸で宣言と矛盾しないかを見る。
+        // 現物が公差内かは見ない（製造後検査の領域）。
+        if known_kind && feature_meas >= 0 {
+          let f_normal = field_idx(&mn, feature_meas, "normal");
+          let f_axes = arr_items(&mn, field_idx(&mn, feature_meas, "axes"));
+          if gkind == "parallelism" && datum_meas_nodes.len() == 1 {
+            let dm = int_at(&datum_meas_nodes, 0);
+            if dm >= 0 {
+              relation_dot = fabs(j_vec_dot(&mn, f_normal, field_idx(&mn, dm, "normal")));
+              has_relation_dot = true;
+              if relation_dot < 0.999999 {
+                problems.push("平行度の付着面がデータム面と公称で平行でない");
+              }
+            }
+          }
+          if gkind == "perpendicularity" && datum_meas_nodes.len() == 1 {
+            let dm = int_at(&datum_meas_nodes, 0);
+            if dm >= 0 {
+              let d_normal = field_idx(&mn, dm, "normal");
+              if fkind == "plane" {
+                relation_dot = fabs(j_vec_dot(&mn, f_normal, d_normal));
+                has_relation_dot = true;
+                if relation_dot > 0.000001 {
+                  problems.push("直角度の付着面がデータム面と公称で直角でない");
+                }
+              } else if fkind == "hole" {
+                if f_axes.len() == 0 {
+                  problems.push("直角度の付着先の穴軸が測定できていない");
+                }
+                let mut ai = 0;
+                while ai < f_axes.len() {
+                  let axis_dir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
+                  let dot_v = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  if !has_relation_dot || dot_v < relation_dot {
+                    relation_dot = dot_v;
+                  }
+                  has_relation_dot = true;
+                  if dot_v < 0.999999 {
+                    problems.push("直角度の穴軸がデータム面と公称で直角でない");
+                  }
+                  ai = ai + 1;
+                }
+              }
+            }
+          }
+          if gkind == "position" && fkind == "hole" {
+            // 穴軸が第一データム面に直角で、データム面どうしが直角か。
+            // 中心の公称位置からのずれは直径公差域の半径以内か。
+            let mut declared_count = 0;
+            let mut hi3 = 0;
+            while hi3 < geo_hole_ids.len() {
+              match geo_hole_ids.get(hi3) {
+                Some(hid) => {
+                  if gfeature == cat("hole:", hid.clone()) {
+                    declared_count = int_at(&geo_hole_counts, hi3);
+                  }
+                }
+                None => {}
+              }
+              hi3 = hi3 + 1;
+            }
+            if f_axes.len() != declared_count {
+              problems.push("位置度の付着先の穴軸数が宣言中心数と一致しない");
+            }
+            if datum_meas_nodes.len() >= 1 {
+              let dm0 = int_at(&datum_meas_nodes, 0);
+              if dm0 >= 0 {
+                let d_normal = field_idx(&mn, dm0, "normal");
+                let mut ai = 0;
+                while ai < f_axes.len() {
+                  let axis_dir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
+                  let dot_v = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  if !has_relation_dot || dot_v < relation_dot {
+                    relation_dot = dot_v;
+                  }
+                  has_relation_dot = true;
+                  if dot_v < 0.999999 {
+                    problems.push("位置度の穴軸が第一データム面と公称で直角でない");
+                  }
+                  ai = ai + 1;
+                }
+              }
+              let mut p1 = 0;
+              while p1 < datum_meas_nodes.len() {
+                let mut p2 = p1 + 1;
+                while p2 < datum_meas_nodes.len() {
+                  let da = int_at(&datum_meas_nodes, p1);
+                  let db_node = int_at(&datum_meas_nodes, p2);
+                  if da >= 0 && db_node >= 0 {
+                    let d = fabs(j_vec_dot(&mn, field_idx(&mn, da, "normal"), field_idx(&mn, db_node, "normal")));
+                    if d > 0.000001 {
+                      problems.push("位置度のデータム面どうしが公称で直角でない");
+                    }
+                  }
+                  p2 = p2 + 1;
+                }
+                p1 = p1 + 1;
+              }
+            }
+            // 宣言中心との対応で中心ずれを測る
+            let mut hi4 = 0;
+            while hi4 < hole_groups.len() {
+              let g = int_at(&hole_groups, hi4);
+              if gfeature == cat("hole:", get_str(&sn, field_idx(&sn, g, "id"))) {
+                let centers = arr_items(&sn, field_idx(&sn, g, "centers_mm"));
+                let mut ci3 = 0;
+                while ci3 < centers.len() {
+                  let c = int_at(&centers, ci3);
+                  let cx = arr_num(&sn, c, 0);
+                  let cy = arr_num(&sn, c, 1);
+                  let mut best = -1.0;
+                  let mut ai = 0;
+                  while ai < f_axes.len() {
+                    let mc = field_idx(&mn, int_at(&f_axes, ai), "center_mm");
+                    let ex = arr_num(&mn, mc, 0) - cx;
+                    let ey = arr_num(&mn, mc, 1) - cy;
+                    let dist = j_sqrt(ex * ex + ey * ey);
+                    if best < 0.0 || dist < best {
+                      best = dist;
+                    }
+                    ai = ai + 1;
+                  }
+                  if best >= 0.0 {
+                    has_center_dev = true;
+                    if best > max_center_dev {
+                      max_center_dev = best;
+                    }
+                    if best > gvalue / 2.0 + eps() {
+                      problems.push("位置度の穴中心が公称位置から直径公差域の半径を超えてずれている");
+                    }
+                  }
+                  ci3 = ci3 + 1;
+                }
+              }
+              hi4 = hi4 + 1;
+            }
+          }
+          if gkind == "coaxiality" && fkind == "hole" && datum_meas_nodes.len() == 1 {
+            let dm = int_at(&datum_meas_nodes, 0);
+            if dm >= 0 {
+              let d_axes = arr_items(&mn, field_idx(&mn, dm, "axes"));
+              if f_axes.len() == 0 || f_axes.len() != d_axes.len() {
+                problems.push("同軸度の付着先とデータムの穴軸数が一致しない");
+              }
+              let mut ai = 0;
+              while ai < f_axes.len() {
+                let fc = field_idx(&mn, int_at(&f_axes, ai), "center_mm");
+                let fdir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
+                let mut best = -1.0;
+                let mut best_dot = 0.0;
+                let mut aj = 0;
+                while aj < d_axes.len() {
+                  let dc = field_idx(&mn, int_at(&d_axes, aj), "center_mm");
+                  let ddir = field_idx(&mn, int_at(&d_axes, aj), "axis_direction");
+                  let ex = arr_num(&mn, fc, 0) - arr_num(&mn, dc, 0);
+                  let ey = arr_num(&mn, fc, 1) - arr_num(&mn, dc, 1);
+                  let dist = j_sqrt(ex * ex + ey * ey);
+                  if best < 0.0 || dist < best {
+                    best = dist;
+                    best_dot = fabs(j_vec_dot(&mn, fdir, ddir));
+                  }
+                  aj = aj + 1;
+                }
+                if best >= 0.0 {
+                  has_center_dev = true;
+                  if best > max_center_dev {
+                    max_center_dev = best;
+                  }
+                  if !has_relation_dot || best_dot < relation_dot {
+                    relation_dot = best_dot;
+                  }
+                  has_relation_dot = true;
+                  if best > 0.000001 || best_dot < 0.999999 {
+                    problems.push("同軸度の付着先の穴軸がデータム穴軸と公称で同軸でない");
+                  }
+                }
+                ai = ai + 1;
+              }
+            }
+          }
+        }
+      }
+      // measured: 形状要素の測定と公称関係の量。declared: 宣言の写し。
+      let mut meas_fields = empty_fields();
+      let mut feat_node = b_null(&mut b);
+      if feature_meas >= 0 {
+        feat_node = copy_node(&mut b, &mn, feature_meas);
+      }
+      meas_fields.push(JsonField.new("feature", feat_node));
+      let mut datum_nodes_out = empty_ints();
+      let mut dj2 = 0;
+      while dj2 < datum_meas_nodes.len() {
+        let dm = int_at(&datum_meas_nodes, dj2);
+        if dm >= 0 {
+          datum_nodes_out.push(copy_node(&mut b, &mn, dm));
+        } else {
+          datum_nodes_out.push(b_null(&mut b));
+        }
+        dj2 = dj2 + 1;
+      }
+      meas_fields.push(JsonField.new("datums", b_arr(&mut b, datum_nodes_out)));
+      let mut rel_fields = empty_fields();
+      if has_relation_dot {
+        rel_fields.push(JsonField.new("abs_dot", b_num(&mut b, relation_dot)));
+      }
+      if has_center_dev {
+        rel_fields.push(JsonField.new("max_center_deviation_mm", b_num(&mut b, max_center_dev)));
+      }
+      meas_fields.push(JsonField.new("nominal_relation", b_obj(&mut b, rel_fields)));
+      let measured_node = b_obj(&mut b, meas_fields);
+      let declared_node = copy_node(&mut b, &sn, tol);
+      let check_id = cat("geometric_tolerance:", gid.clone());
+      if problems.len() > 0 {
+        let mut reason = "";
+        let mut pi = 0;
+        while pi < problems.len() {
+          match problems.get(pi) {
+            Some(pr) => {
+              if pi == 0 {
+                reason = pr.clone();
+              } else {
+                reason = cat3(reason, "; ", pr.clone());
+              }
+            }
+            None => {}
+          }
+          pi = pi + 1;
+        }
+        add_jcheck(&mut checks, check_id, "fail", "stage5d", reason, measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id, "pass", "stage5d", "付着先・データムの種類と公称幾何関係が宣言と矛盾しない（現物が公差内かは製造後検査の領域で未検証）", measured_node, declared_node);
+      }
+      gi2 = gi2 + 1;
+    }
+    // 現物公差は範囲外・未検証と明示する（未決定事項1の決定）
+    let pm = b_null(&mut b);
+    let pd = copy_node(&mut b, &sn, geo_decl_idx);
+    add_jcheck(&mut checks, "geometric_tolerance_physical", "unverified", "optional", "現物が幾何公差内かは製造後検査の領域であり、この検査の範囲外・未検証である（モデル上検査の合格は現物の公差内を意味しない）", pm, pd);
+  }
+
   let effects_idx = field_idx(&sn, sroot, "effects");
   let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
   let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
@@ -1441,6 +1938,8 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut stage3_fail = false;
   let mut stage3_unverified = false;
   let mut stage3_seen = false;
+  let mut stage5d_fail = false;
+  let mut stage5d_seen = false;
   let mut overall_unverified = false;
   let mut ci = 0;
   while ci < checks.len() {
@@ -1449,6 +1948,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         if c.scope == "stage3" {
           stage3_seen = true;
         }
+        if c.scope == "stage5d" {
+          stage5d_seen = true;
+        }
         if c.status == "fail" {
           any_fail = true;
           if c.scope == "stage2" {
@@ -1456,6 +1958,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           }
           if c.scope == "stage3" {
             stage3_fail = true;
+          }
+          if c.scope == "stage5d" {
+            stage5d_fail = true;
           }
         }
         if c.status == "unverified" {
@@ -1487,6 +1992,13 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     stage3 = "fail";
   } else if stage3_unverified || !stage3_seen {
     stage3 = "unverified";
+  }
+  // 段5d必須集合（宣言された幾何公差のモデル上検査）。未宣言なら未検証。
+  let mut stage5d = "pass";
+  if stage5d_fail {
+    stage5d = "fail";
+  } else if !stage5d_seen {
+    stage5d = "unverified";
   }
   let mut overall = "pass";
   if any_fail {
@@ -1559,6 +2071,23 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   root_fields.push(JsonField.new("checks", checks_node));
   root_fields.push(JsonField.new("stage2", stage2_node));
   root_fields.push(JsonField.new("stage3", stage3_node));
+  root_fields.push(JsonField.new("stage5d", b_str(&mut b, stage5d)));
+  // 幾何公差の宣言の写しと名前つき形状要素の測定（5eのPMI照合へ接続）
+  let mut datums_out = b_null(&mut b);
+  if field_idx(&sn, sroot, "datums") >= 0 {
+    datums_out = copy_node(&mut b, &sn, field_idx(&sn, sroot, "datums"));
+  }
+  root_fields.push(JsonField.new("datums", datums_out));
+  let mut geo_out = b_null(&mut b);
+  if field_idx(&sn, sroot, "geometric_tolerances") >= 0 {
+    geo_out = copy_node(&mut b, &sn, field_idx(&sn, sroot, "geometric_tolerances"));
+  }
+  root_fields.push(JsonField.new("geometric_tolerances", geo_out));
+  let mut named_out = b_null(&mut b);
+  if has_readback && field_idx(&mn, readback, "named_features") >= 0 {
+    named_out = copy_node(&mut b, &mn, field_idx(&mn, readback, "named_features"));
+  }
+  root_fields.push(JsonField.new("named_features", named_out));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   root_fields.push(JsonField.new("conformance_reason", reason_node));
@@ -2381,6 +2910,7 @@ fn simple_output(reason: String) -> Output
   root_fields.push(JsonField.new("checks", checks_node));
   root_fields.push(JsonField.new("stage2", stage2_node));
   root_fields.push(JsonField.new("stage3", stage3_node));
+  root_fields.push(JsonField.new("stage5d", b_str(&mut b, "fail")));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   let root = b_obj(&mut b, root_fields);

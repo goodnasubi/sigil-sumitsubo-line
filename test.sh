@@ -35,6 +35,13 @@ echo "$out" | grep -q '"part_type":"flat_panel"'
 echo "$out" | grep -q '"id":"part_type","status":"pass"'
 echo "ok: cover_plate (flat_panel)"
 
+# 幾何公差の正常系（段5d）: stage1 pass、宣言の写しが残る
+out=$("$checker" examples/mounting_bracket_geometric.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"id":"geometric_tolerances","status":"pass"'
+echo "$out" | grep -q '"datums":\[{"id":"A","feature":"base.bottom"}'
+echo "ok: mounting_bracket_geometric (geometric tolerances)"
+
 # 材料カタログ参照（段5b）: --materials で解決し material_catalog/k_factor pass
 out=$("$checker" examples/mounting_bracket_catalog.json --materials materials/catalog.json)
 echo "$out" | grep -q '"stage1":"pass"'
@@ -121,6 +128,8 @@ expect_fail invalid_flat_panel_missing_width.json part_type
 expect_fail invalid_flat_panel_bend_rule.json part_type
 # 段5b: カタログ読み取り未宣言（--materials を渡しても宣言が無ければ読まない）
 expect_fail invalid_material_catalog_undeclared.json material_catalog --materials materials/catalog.json
+expect_fail invalid_geometric_position_mismatch.json geometric_tolerances
+expect_fail invalid_geometric_unknown_feature.json geometric_tolerances
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write pdf
 expect_fail mounting_bracket.json required_effects --require-read material_data
