@@ -114,6 +114,9 @@ def supported_shape_problems(spec):
         convention is None and (origin == "corner" or origin.endswith("_corner")))
     if not corner:
         problems.append("原点が角である規約（origin_convention: corner）が確認できない（段2対応外）")
+    axes = coord.get("axes", {})
+    if axes != {"x": "length", "y": "width", "z": "height"}:
+        problems.append("座標軸の対応が x=length/y=width/z=height でない（段2対応外）")
     for dim_id in ("flange_length", "flange_width", "height"):
         if dim_nominal(spec, dim_id) is None:
             problems.append(f"寸法id {dim_id} が宣言に無い（段2対応外）")

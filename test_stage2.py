@@ -179,6 +179,31 @@ def main():
               code == 1 and cs.get("supported_shape", {}).get("status") == "fail"
               and not (d / "out").exists(), f"code={code} out={out}")
 
+        # 高さが板厚の2倍未満でも板厚を誤認しない（壁の残り高さと区別する）。
+        spec_g = copy.deepcopy(base)
+        for dim in spec_g["dimensions"]:
+            if dim["id"] == "height":
+                dim["nominal_mm"] = 5
+        d = case_dir("g-low-height")
+        code, out = run_driver(spec_g, d, checker, judge)
+        cs = checks_by_id(out)
+        check("g: 低い高さでも stage2 pass",
+              code == 0 and out.get("stage2") == "pass",
+              f"code={code} stage2={out.get('stage2')}")
+        check("g: 板厚測定値が 3.0",
+              cs.get("thickness", {}).get("measured") == 3.0,
+              str(cs.get("thickness")))
+
+        # 座標軸の対応が違う仕様は対応外として弾かれる。
+        spec_h = copy.deepcopy(base)
+        spec_h["coordinate_system"]["axes"] = {"x": "width", "y": "length", "z": "height"}
+        d = case_dir("h-axes")
+        code, out = run_driver(spec_h, d, checker, judge)
+        cs = checks_by_id(out)
+        check("h: 軸対応の違う仕様を弾く",
+              code == 1 and cs.get("supported_shape", {}).get("status") == "fail"
+              and not (d / "out").exists(), f"code={code}")
+
         # (f) 段1チェッカ fail の仕様では生成へ進まず出力が作られない。
         d = case_dir("f")
         code, out = run_driver(load_example("invalid_tolerance_negative.json"),

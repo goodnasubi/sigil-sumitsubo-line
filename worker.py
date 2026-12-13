@@ -32,10 +32,12 @@ z=[thickness,height]。穴は底板を z 方向に貫通する。曲げ部は鋭
   （軸位置・軸方向）を取る。面中心は円筒面上の点であり穴中心ではない。
   同一軸・同一半径の面は holes へ1件に束ね、軸位置を z=0 平面へ射影して
   穴中心とする（軸が z 方向でない場合は射影せず軸位置そのまま）。
-- 板厚: 軸平行な平面（法線が ±x/±y/±z）のオフセットを軸ごとに集め、
-  y 軸と z 軸について隣り合うオフセット間隔のうち最小の正の間隔を板厚とする。
-  L 字ブラケットでは底板（z=0 と z=thickness）と壁
-  （y=width-thickness と y=width）の間隔がこれに当たる。
+- 板厚: 軸平行な平面（法線が ±x/±y/±z）のオフセットを軸ごとに集める。
+  底板の板厚は z オフセットの最小値とその次の間隔（z=0 と z=thickness）、
+  壁の板厚は y オフセットの最大値とその手前の間隔
+  （y=width-thickness と y=width）として面を特定して取り出す。
+  全間隔の最小値を取ると、高さが板厚の2倍未満の場合に壁の残り高さを
+  板厚と誤認するため、その方法は使わない。
   平面オフセット一覧もそのまま返すので、取り出し方は検証可能である。
 """
 import argparse
@@ -166,14 +168,11 @@ def measure(shape):
             plane_offsets["xyz"[axis_i]].add(round(float(offset), 6))
 
     offsets = {k: sorted(v) for k, v in plane_offsets.items()}
-    # 板厚: y/z 軸の隣接オフセット間隔の最小の正の間隔（docstring 参照）。
-    gaps = []
-    for axis_name in ("y", "z"):
-        vals = offsets[axis_name]
-        for a, b in zip(vals, vals[1:]):
-            if b - a > 1e-9:
-                gaps.append(b - a)
-    thickness = round(min(gaps), 6) if gaps else None
+    # 板厚: 底板は z 最小オフセットとその次、壁は y 最大オフセットと
+    # その手前の間隔として面を特定する（docstring 参照）。
+    z_vals, y_vals = offsets["z"], offsets["y"]
+    thickness = round(z_vals[1] - z_vals[0], 6) if len(z_vals) >= 2 else None
+    wall_thickness = round(y_vals[-1] - y_vals[-2], 6) if len(y_vals) >= 2 else None
 
     # 穴: 同一軸（z=0 平面への射影中心）・同一半径で束ねる。
     holes = {}
@@ -206,6 +205,7 @@ def measure(shape):
         "solid_count": len(shape.solids()),
         "is_valid": bool(is_valid),
         "thickness_mm": thickness,
+        "wall_thickness_mm": wall_thickness,
         "plane_offsets_mm": offsets,
         "cylindrical_faces": cylinders,
         "holes": sorted(holes.values(), key=lambda h: (h["center_mm"][0], h["center_mm"][1])),

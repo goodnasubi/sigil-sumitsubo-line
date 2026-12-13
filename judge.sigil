@@ -536,6 +536,19 @@ fn arr_num(nodes: &List<JsonNode>, arr: Int, i: Int) -> Float
   return get_num(&nodes, int_at(&items, i));
 }
 
+fn wall_within_tol(mn: &List<JsonNode>, readback: Int, sn: &List<JsonNode>, thickness_decl: Int) -> Bool
+  intent "壁の板厚測定値があれば宣言公差内か（無ければ底板のみで判定）"
+  requires none
+  ensures none
+  effects none
+{
+  let wall_idx = field_idx(&mn, readback, "wall_thickness_mm");
+  if !is_num(&mn, wall_idx) {
+    return true;
+  }
+  return within_tol(get_num(&mn, wall_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus"));
+}
+
 fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
   intent "仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
   requires none
@@ -666,8 +679,8 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "material.thickness_mm が宣言に無い", thick_measured, thick_declared);
   } else if !has_readback || !is_num(&mn, thick_value_idx) {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻しから板厚を測定できていない", thick_measured, thick_declared);
-  } else if within_tol(get_num(&mn, thick_value_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) {
-    add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻した板厚（平行平面の間隔）が宣言公差内である", thick_measured, thick_declared);
+  } else if within_tol(get_num(&mn, thick_value_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) && wall_within_tol(&mn, readback, &sn, thickness_decl) {
+    add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻した底板と壁の板厚（面を特定した平行平面の間隔）が宣言公差内である", thick_measured, thick_declared);
   } else {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻した板厚が宣言公差の外である", thick_measured, thick_declared);
   }
