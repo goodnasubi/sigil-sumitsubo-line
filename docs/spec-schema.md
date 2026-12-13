@@ -594,3 +594,27 @@ part mounting_bracket {
   規格値そのもの（ISO 4762 M4x20 の寸法が正しいか）は検証せず、
   `fastener_standard_values` を毎回「未検証」（optional）で表示します。
   出典が無い場合は出典なしと明示します。ねじ山・座面・ナット・ワッシャーは未対応です。
+
+## 段6b 締結部品の隙間（ADR 0007）
+
+アセンブリの `constraints` に検査する穴ごとに次の要素を追加します。
+
+```json
+{"id": "fit", "kind": "fastener_gap", "a": "bolt", "b": {"instance": "channel", "center_mm": [15, 20]}, "min_gap_mm": 0.2, "max_gap_mm": 0.3}
+```
+
+`id` は拘束内で一意、`a` は fasteners の bolt 名、`b.instance` は parts の部品名です。
+`b.center_mm` は部品の holes[].centers_mm にあるローカル [x, y] を指定します。
+部品のローカル z 軸に平行で中心が一致する内向き円筒面が一つ必要です。
+上下限は必須の数値で、0 ≤ min_gap_mm ≤ max_gap_mm とします。
+
+配置後の軸部と穴の軸が平行（逆向き可、角度差 0.000001° まで）で、
+軸方向の重なりが 0.000001 mm を超える場合に限り、
+最小片側隙間 gap_mm = 穴の実測半径 − 占有軸部の実測半径 − 軸間距離を検査します。
+偏心はこの距離に反映し、傾きや重なり不足は不合格です。両端を含み、比較誤差は
+0.000001 mm です。例の穴径 4.5 mm、軸径 4 mm なら同心で 0.25 mm、
+偏心 0.1 mm で 0.15 mm となり後者は不足です。数値は例示用で規格値は未検証です。
+
+contact_allowed でも独立に constraint:<id> で判定します。宣言が一件もなければ
+fastener_gap は unverified（optional）です。未指定の穴、全長の貫通、ねじ山、
+製造公差の組合せ、はめあい等級は検証しません。

@@ -2009,7 +2009,35 @@ def find_hole_axis(shape, matrix, translation, center_mm):
     }
 
 
-def constraint_measure(constraint, shapes, transforms):
+def gap_geometry(shank, hole, bolt_transform, part_transform):
+    """ローカル円筒面の実測値を配置後の共通座標で比較する。"""
+    def endpoints(face, transform):
+        x, y = face["axis_location_mm"][:2]
+        matrix, translation = transform
+        return [[sum(a * b for a, b in zip(row, (x, y, face[key]))) + t
+                 for row, t in zip(matrix, translation)]
+                for key in ("z_min_mm", "z_max_mm")]
+
+    start, end = endpoints(shank, bolt_transform)
+    low, high = endpoints(hole, part_transform)
+    # 方向を小数6桁に丸めると微小な傾きが消えるため、回転行列の列を直接使う。
+    axis = [row[2] for row in bolt_transform[0]]
+    other = [row[2] for row in part_transform[0]]
+    chord = min(math.dist(axis, other), math.dist(axis, [-v for v in other]))
+    angle = math.degrees(2 * math.asin(chord / 2))
+
+    def project(point):
+        return sum((point[i] - start[i]) * axis[i] for i in range(3))
+
+    near, far = sorted((project(low), project(high)))
+    overlap = min(project(end), far) - max(0, near)
+    offset = math.dist(low, [start[i] + project(low) * axis[i] for i in range(3)])
+    return {"shank_radius_mm": shank["radius_mm"], "hole_radius_mm": hole["radius_mm"],
+            "axis_distance_mm": offset, "axis_angle_deg": angle,
+            "overlap_mm": overlap, "gap_mm": hole["radius_mm"] - shank["radius_mm"] - offset}
+
+
+def constraint_measure(constraint, shapes, transforms, cylinders=None):
     kind = constraint.get("kind")
     result = {
         "id": constraint.get("id"),
@@ -2017,6 +2045,20 @@ def constraint_measure(constraint, shapes, transforms):
         "a": constraint.get("a"),
         "b": constraint.get("b"),
     }
+    if kind == "fastener_gap":
+        bolt, part = constraint["a"], constraint["b"]["instance"]
+        center = constraint["b"]["center_mm"]
+        declared, faces = cylinders[part]
+        center_tol_mm = 1e-6
+        holes = [f for f in faces if not f["outer"]
+                 and abs(f["axis_direction"][2]) == 1
+                 and math.dist(f["axis_location_mm"][:2], center) <= center_tol_mm]
+        result["hole_declared"] = any(
+            math.dist(xy, center) <= center_tol_mm for xy in declared)
+        if len(holes) == 1:
+            result.update(gap_geometry(cylinders[bolt], holes[0],
+                                       transforms[bolt], transforms[part]))
+        return result
     if kind == "face_contact":
         name_a, name_b = constraint.get("a"), constraint.get("b")
         if name_a not in shapes or name_b not in shapes:
@@ -2097,6 +2139,11 @@ def cmd_assembly(request_path):
     transforms = {}
     kinds = {}
     children = []
+    cylinders = {}
+    gap_targets = set()
+    for c in req.get("constraints", []) or []:
+        if c.get("kind") == "fastener_gap":
+            gap_targets.update((c["a"], c["b"]["instance"]))
     for inst in instances:
         name = inst.get("instance")
         kind = inst.get("kind")
@@ -2106,6 +2153,10 @@ def cmd_assembly(request_path):
             params = inst.get("params") or {}
             validate_params(params)
             shape = quiet(build, params)
+            if name in gap_targets:
+                centers = [xy for group in (params.get("holes") or [])
+                           for xy in (group.get("centers_mm") or [])]
+                cylinders[name] = (centers, measure(shape)["cylindrical_faces"])
         elif kind == "external_step":
             step_path = inst.get("step_path")
             if not step_path:
@@ -2131,6 +2182,8 @@ def cmd_assembly(request_path):
                 radius=occ["head_diameter_mm"] / 2, height=occ["head_height_mm"])
             shank = Pos(0, 0, -occ["shank_length_mm"] / 2) * Cylinder(
                 radius=occ["shank_diameter_mm"] / 2, height=occ["shank_length_mm"])
+            if name in gap_targets:
+                cylinders[name], = measure(shank)["cylindrical_faces"]
             shape = head + shank
             shape, matrix, translation = apply_placement(shape, inst.get("placement"))
             shapes[name] = shape
@@ -2170,7 +2223,7 @@ def cmd_assembly(request_path):
                                name_b, shapes[name_b], required, prune,
                                aabbs[name_a], aabbs[name_b]))
     constraints = [
-        quiet(constraint_measure, c, shapes, transforms)
+        quiet(constraint_measure, c, shapes, transforms, cylinders)
         for c in req.get("constraints", []) or []
     ]
 

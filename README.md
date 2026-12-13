@@ -5,7 +5,8 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
 （出所証明とレビュー画面）が完了し、段5小段5a〜5f（部品型・材料
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
-シャフト）まで完了し、段5が完了しています。設計仕様の
+シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
+段6b でボルト軸部と穴の隙間検査を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -52,7 +53,7 @@ forge-attest で署名・検証できます。
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了（5a〜5f完了）** |
-| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。後続小段は未着手 |
+| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。**6b実装済み**（締結部品の隙間検査） |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
@@ -141,7 +142,11 @@ keepout箱を含む）の干渉を実形状で判定します。規定は干渉�
 接触許可対は距離0を許すことを基本とし、最小接触面積・期待法線を
 宣言した場合は面積・向きまで検査します（ADR 0006 未決定事項5の決定、
 typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束（同軸・
-面接触）は配置ソルバでなく、宣言配置が満たすべき検査として宣言します。
+面接触・締結隙間）は配置ソルバでなく、宣言配置が満たすべき検査として宣言します。
+段6b の [fastener_gap](docs/spec-schema.md#段6b-締結部品の隙間adr-0007) は
+接触許可対でも、穴半径から軸半径と偏心量を引いた最小片側隙間を検査します。
+平行で軸方向に重なる円筒が対象です。未宣言時は unverified（optional）で、
+はめあい等級は未検証です。
 外部STEPはパスとSHA-256を書き、`effects.reads` への `external_step`
 宣言が必須で、未宣言読み取り・ハッシュ不一致は生成前に弾きます。
 部品仕様のハッシュ不一致も生成前に弾きます。判定は `judge.sigil`、
@@ -306,6 +311,8 @@ python3 sumitsubo.py examples/mounting_bracket_pmi.json --python .venv/bin/pytho
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5f.py
 # テスト（段6a: spacer／u_channel／標準締結部品参照の正常系・壊した仕様・占有形状の干渉）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6a.py
+# 段6b の締結隙間
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6b.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python

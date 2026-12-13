@@ -4474,11 +4474,15 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     let declared_node = b_null(&mut b);
     add_jcheck(&mut checks, "assembly_constraints", "unverified", "optional", "拘束は宣言されていないため拘束検査は未検証", measured_node, declared_node);
   }
+  let mut has_gap = false;
   let mut cni = 0;
   while cni < constraints.len() {
     let decl = int_at(&constraints, cni);
     let cid = get_str(&sn, field_idx(&sn, decl, "id"));
     let kind = get_str(&sn, field_idx(&sn, decl, "kind"));
+    if kind == "fastener_gap" {
+      has_gap = true;
+    }
     let mut meas = -1;
     let mut mi = 0;
     while mi < meas_constraints.len() {
@@ -4496,6 +4500,49 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     } else if get_str(&mn, field_idx(&mn, meas, "kind")) != kind.clone() {
       let measured_node = copy_node(&mut b, &mn, meas);
       add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "拘束の測定結果の kind が宣言と一致しない", measured_node, declared_node);
+    } else if kind == "fastener_gap" {
+      let measured_node = copy_node(&mut b, &mn, meas);
+      let hole = field_idx(&sn, decl, "b");
+      let target = field_idx(&mn, meas, "b");
+      let center = field_idx(&sn, hole, "center_mm");
+      let actual = field_idx(&mn, target, "center_mm");
+      let xy = arr_items(&mn, actual);
+      let shaft = field_idx(&mn, meas, "shank_radius_mm");
+      let bore = field_idx(&mn, meas, "hole_radius_mm");
+      let offset = field_idx(&mn, meas, "axis_distance_mm");
+      let angle = field_idx(&mn, meas, "axis_angle_deg");
+      let overlap = field_idx(&mn, meas, "overlap_mm");
+      let reported = field_idx(&mn, meas, "gap_mm");
+      let mut problem = "";
+      if get_str(&sn, field_idx(&sn, decl, "a")) != get_str(&mn, field_idx(&mn, meas, "a"))
+        || get_str(&sn, field_idx(&sn, hole, "instance")) != get_str(&mn, field_idx(&mn, target, "instance"))
+        || xy.len() != 2 || !is_num(&mn, int_at(&xy, 0)) || !is_num(&mn, int_at(&xy, 1))
+        || fabs(arr_num(&sn, center, 0) - arr_num(&mn, actual, 0)) > eps()
+        || fabs(arr_num(&sn, center, 1) - arr_num(&mn, actual, 1)) > eps() {
+        problem = "締結隙間の測定対象が宣言と一致しない";
+      } else if !get_bool(&mn, field_idx(&mn, meas, "hole_declared")) {
+        problem = "指定中心に部品仕様の穴宣言が無い";
+      } else if !is_num(&mn, shaft) || !is_num(&mn, bore) || !is_num(&mn, offset) || !is_num(&mn, angle) || !is_num(&mn, overlap) || !is_num(&mn, reported) {
+        problem = "軸部と穴の円筒面を一意に測定できないか隙間の測定値が不整合";
+      } else {
+        let gap = get_num(&mn, bore) - get_num(&mn, shaft) - get_num(&mn, offset);
+        if get_num(&mn, shaft) <= 0.0 || get_num(&mn, bore) <= 0.0 || get_num(&mn, offset) < 0.0 || fabs(gap - get_num(&mn, reported)) > eps() {
+          problem = "軸部と穴の円筒面を一意に測定できないか隙間の測定値が不整合";
+        } else if fabs(get_num(&mn, angle)) > 0.000001 {
+          problem = "軸部と穴に傾きがある";
+        } else if get_num(&mn, overlap) <= eps() {
+          problem = "軸部と穴に軸方向の重なりが無い";
+        } else if gap < num_field(&sn, decl, "min_gap_mm") - eps() {
+          problem = "締結隙間不足（偏心を差し引いた片側距離が最小値未満）";
+        } else if gap > num_field(&sn, decl, "max_gap_mm") + eps() {
+          problem = "締結隙間過大（偏心を差し引いた片側距離が最大値超過）";
+        }
+      }
+      if problem == "" {
+        add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "軸部と穴の最小片側隙間が宣言範囲内", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", problem, measured_node, declared_node);
+      }
     } else if kind == "face_contact" {
       let measured_node = copy_node(&mut b, &mn, meas);
       let tol = num_field(&sn, decl, "tol_mm");
@@ -4556,6 +4603,11 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
       add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "未知の拘束 kind である", measured_node, declared_node);
     }
     cni = cni + 1;
+  }
+  if !has_gap {
+    let measured_node = b_null(&mut b);
+    let declared_node = b_null(&mut b);
+    add_jcheck(&mut checks, "fastener_gap", "unverified", "optional", "軸部と穴の隙間検査は未宣言", measured_node, declared_node);
   }
 
   // 部品単体の段2・段3適合はアセンブリ実行では再検証しない（偽らない）
