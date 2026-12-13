@@ -3,8 +3,8 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、段5小段5a（部品型判別子
-`part_type` と平板パネル `flat_panel`）まで進んでいます。設計仕様の
+（出所証明とレビュー画面）が完了し、段5小段5b（材料カタログと
+K係数表）まで進んでいます。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
 生成し、書き出した STEP を読み戻して
@@ -48,20 +48,21 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a完了、5b〜5f未実装）** |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a・5b完了、5c〜5f未実装）** |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了、段5進行中（5a完了、5b〜5f未実装）。部品型判別子
+**段4完了、段5進行中（5a・5b完了、5c〜5f未実装）。部品型判別子
 `part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
 板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
-DXF輪郭の書き出しに加えて、出所証明（マニフェストの作成と
+DXF輪郭の書き出しに加えて、版付き材料カタログ（`materials/catalog.json`）
+の参照（密度とK係数表）と、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
-段5の残り（材料カタログ、アセンブリと部品間干渉検査、幾何公差、
+段5の残り（アセンブリと部品間干渉検査、幾何公差、
 STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
@@ -69,7 +70,12 @@ STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
 `part_type` 未指定／未知型・型と工法の不一致・型の必須寸法id欠落・
 材料未指定・効果未宣言・公差矛盾・単位混在・製造規則の関係制約違反などを
 理由付きで弾き、宣言仕様の完全な写し（`spec`）と検査結果
-（合格／不合格／未検証）を機械可読 JSON で出します。
+（合格／不合格／未検証）を機械可読 JSON で出します。材料カタログ参照
+（`material.catalog {id, version}`）がある仕様では、`effects.reads` への
+`"materials"` 宣言を必須とし、カタログの版・密度・K係数表
+（工法×板厚範囲×内側曲げ半径/板厚範囲→K、値ごとに出典）を解決して
+照合します。未宣言読み取り・版不一致・カタログ不在・直接書いた密度との
+食い違いは理由付きで弾きます。
 
 段2・段3は駆動 CLI（`sumitsubo.py`）が、段1チェッカ → 効果境界検査
 （書き出しは宣言形式・宣言フォルダのみ、通信なし、製造機への直接送信なし）
@@ -90,17 +96,25 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 照合します（`hole_edge_distance`）。ワーカー形態と境界は
 [ADR 0003](docs/decisions/0003-stage2-worker-and-boundary.md)、
 段3の具体形は [ADR 0004](docs/decisions/0004-stage3-interference-manufacturing-dxf.md)
-に記録しています。DXF展開幅は曲げ代の近似式（K=0.5）によるもので、
-近似の妥当性そのものは未検証です。
+に記録しています。DXF展開幅は曲げ代の近似式によるもので、カタログ参照仕様では
+カタログのK係数、非参照仕様では従来近似K=0.5を使います。K値の
+妥当性そのものは未検証です。出典なしK=0.5は既定値として自動適用せず、
+カタログ参照仕様が曲げ展開にKを使う場合は `material.k_factor
+{value, source}` の明示宣言がカタログ表と一致した場合にだけ使います
+（ADR 0006 未決定事項4の決定、typesafe-ai判定）。明示宣言が無い場合と
+表の範囲外の場合はK・DXFを未検証と表示し、DXFを書き出しません。
+カタログ初期値の出典は捏造せず「出典なし」と明記しています。
 
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
 バックエンドの版（版固定した依存一式の導入版）・検査結果・生成物
 （STEP/STL/DXF）の SHA-256 をマニフェスト（正規化 JSON、時刻を含まない）に
 まとめ、forge-attest（goodnasubi/sigil-forge-attest）でマニフェストを
-成果物として署名・検証します。検証は署名の検証に加えて、手元の仕様・
-検査結果・生成物を再計算してマニフェストと照合し、`pass`／`fail`／
+成果物として署名・検証します。材料カタログ参照仕様ではカタログの
+SHA-256 と解決結果（密度・K係数・出典）もマニフェストに入ります。
+検証は署名の検証に加えて、手元の仕様・
+検査結果・生成物・材料カタログを再計算してマニフェストと照合し、`pass`／`fail`／
 `unverified`（署名を検証できなかった。合格と偽らない）の3値で出します。
-生成物を1バイト変えても、仕様や検査結果を変えても検証は落ちます。
+生成物を1バイト変えても、仕様や検査結果や材料カタログを変えても検証は落ちます。
 **ハッシュはマニフェスト作成時点の成果物の同定であり、再生成したときの
 バイト列の完全一致（再現性）は主張しません**（STEP には生成時刻等が入り
 得るため）。再現性は仕様と版固定で再生成し、測定値が一致することで示します。
@@ -109,7 +123,7 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 
 ### まだできないこと
 
-- 段5の残り（5b〜5f）: 材料カタログとK係数表、複数部品のアセンブリと
+- 段5の残り（5c〜5f）: 複数部品のアセンブリと
   部品間干渉検査、幾何公差、STEP AP242 の PMI 書き出し、
   `round_flange`／`stepped_shaft`。実装はありません（
   [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
@@ -156,6 +170,11 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage3.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5a.py
 # flat_panel の正常仕様
 python3 sumitsubo.py examples/cover_plate.json --python .venv/bin/python
+# テスト（段5b: 材料カタログ参照・K明示宣言・範囲外K・マニフェストのカタログハッシュ）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5b.py
+# 材料カタログ参照の正常仕様（密度とDXF展開幅がカタログ値から計算される）
+python3 sumitsubo.py examples/mounting_bracket_catalog.json --python .venv/bin/python
+# カタログの場所は --materials で指定できる（既定は materials/catalog.json）
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -179,11 +198,13 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
   .venv/bin/python test_stage4.py
 ```
 
-出力 JSON には、宣言仕様の写し `spec`、生成ファイル一覧 `files`、
+出力 JSON には、宣言仕様の写し `spec`、材料カタログの解決結果
+`material_catalog`（参照仕様のみ。非参照は null）、生成ファイル一覧 `files`、
 検査一覧 `checks`（id／status／scope／measured／declared／reason）、
 段2・段3必須集合の判定 `stage2`／`stage3`、総合判定 `overall`、
 成果物適合判定 `conformance` が入ります。`examples/` には正常な板金ブラケット仕様
-（`mounting_bracket.json`、角原点）、正常な平板パネル仕様
+（`mounting_bracket.json`、角原点）、材料カタログ参照の正常仕様
+（`mounting_bracket_catalog.json`）、正常な平板パネル仕様
 （`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、
 意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
 既存仕様には `part_type: "l_bracket"` を明記しました（未指定は段1で

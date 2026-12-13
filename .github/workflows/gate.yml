@@ -28,6 +28,7 @@ jobs:
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage2.py
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage3.py
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage5a.py
+      - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage5b.py
       # 段4: forge-attest（出所証明）を固定コミットで取り、その SIGIL_COMMIT の処理系で
       # ネイティブ CLI を作る。署名・検証の実装は forge-attest のものをそのまま使う。
       - uses: actions/checkout@v4

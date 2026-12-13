@@ -14,7 +14,7 @@
     "params": {
       "part_type": "l_bracket" | "flat_panel",
       "length_mm": 80, "width_mm": 40, "height_mm": 30,
-      "thickness_mm": 3.0, "bend_radius_mm": 3.0,
+      "thickness_mm": 3.0, "bend_radius_mm": 3.0, "k_factor": 0.5,
       "holes": [{"centers_mm": [[10,10], ...], "diameter_mm": 4.5}],
       "keepout_box_mm": {"min_mm": [0,0,10], "max_mm": [80,30,30]}
     },
@@ -38,10 +38,13 @@ keepout_box_mm が与えられた場合は、生成物とその箱との交差�
 最小距離を測定する（干渉・最小すきまの判定は judge 側）。
 
 DXF は板金展開輪郭である。展開幅は曲げ代の近似式
-  展開幅 = width + height - 2*(R+t) + (pi/2)*(R+K*t)   （K=0.5、R>0）
+  展開幅 = width + height - 2*(R+t) + (pi/2)*(R+K*t)   （R>0）
   展開幅 = width + height - t                          （R=0、鋭角）
-で求める（K は中立軸の位置係数。材料ごとの実測値ではなく近似であり、
-実際の曲げ代は材料・金型で変わる。未検証範囲として文書化する）。
+で求める（K は中立軸の位置係数で、params.k_factor として駆動部から渡す。
+段5bでは材料カタログの表と明示宣言が一致した場合にカタログ値が渡り、
+非カタログ参照仕様では従来近似 K=0.5 が渡る。K の値の妥当性は
+生成モデルでは確かめられず未検証である。k_factor が null の場合は
+K が解決できていないため DXF を書き出さない）。
 輪郭は長さ length × 展開幅の矩形、穴は底板側の宣言中心の円、
 曲げ線は接線位置の直線として書き出し、書き出した DXF を読み戻して
 輪郭寸法と穴中心・半径を測定する。
@@ -140,6 +143,11 @@ def validate_params(p):
         raise ValueError(f"params.bend_radius_mm は非負の数値が必要: {bend_r!r}")
     if part_type == "flat_panel" and bend_r > 0:
         raise ValueError("flat_panel（曲げなし）に bend_radius_mm は指定できない")
+    k_factor = p.get("k_factor", 0.5)
+    if k_factor is not None and (not isinstance(k_factor, (int, float))
+                                 or isinstance(k_factor, bool)
+                                 or not 0 < k_factor < 1):
+        raise ValueError(f"params.k_factor は 0 より大きく 1 より小さい数値か null が必要: {k_factor!r}")
     keepout = p.get("keepout_box_mm")
     if keepout is not None:
         validate_keepout_box(keepout)
@@ -327,7 +335,10 @@ def flat_pattern(p):
     if bend_note(p) is not None:
         r = 0
     if r > 0:
-        bend_allowance = math.pi / 2 * (r + 0.5 * t)
+        k_factor = p.get("k_factor", 0.5)
+        if k_factor is None:
+            raise ValueError("k_factor が解決できていないため展開幅を計算できない")
+        bend_allowance = math.pi / 2 * (r + k_factor * t)
         flat_width = width + height - 2 * (r + t) + bend_allowance
         bend_lines = [width - (r + t), width - (r + t) + bend_allowance]
     else:
@@ -431,6 +442,11 @@ def cmd_generate(request_path):
             quiet(export_step, part, str(path))
             step_path = path
         elif o["format"] == "dxf":
+            if params.get("k_factor", 0.5) is None and (params.get("bend_radius_mm") or 0) > 0:
+                # K が解決できていない（表の範囲外・明示宣言なし）場合は
+                # 既定値で代用して製造用DXFを書かない。判定側で未検証になる。
+                result["dxf_error"] = "K係数が解決できていないためDXFを書き出していない"
+                continue
             quiet(export_dxf_flat, params, path)
             dxf_path = path
         else:

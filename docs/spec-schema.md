@@ -18,7 +18,9 @@
 | `coordinate_system` | 必須 | 文字列＋軸の定義 | 原点・基準面・軸方向。寸法と穴位置はすべてこの座標系で表す。原点の置き方は任意項目 `origin_convention`（`corner`／`center`／`other`）で明示できる（§4） |
 | `material.name` | 必須 | 文字列 | 材質（例: aluminum_5052） |
 | `material.thickness` | 板金では必須 | mm ±公差 | 板厚 |
-| `material.density` | 任意 | g/cm³ | 質量算出用。未指定なら質量検査は未検証 |
+| `material.density` | 任意 | g/cm³ | 質量算出用。未指定なら質量検査は未検証（カタログ参照時はカタログ密度を使う） |
+| `material.catalog` | 任意 | `{id, version}` | 版付き材料カタログ（`materials/catalog.json`）への参照（段5b、ADR 0006 決定6）。参照時は `effects.reads` に `"materials"` 宣言必須。版不一致・カタログ不在・直接書いた密度との食い違いは段1で理由付きで弾く |
+| `material.k_factor` | カタログ参照で曲げ展開にKを使う場合は必須 | `{value, source}` | K係数の明示宣言（段5b、未決定事項4の決定）。出典なしK=0.5を既定値として自動適用せず、カタログ表の該当範囲の値・出典と一致した場合にだけ使う。宣言が無い場合と表の範囲外はK・DXFが未検証 |
 | `mass_max` | 任意 | g | 質量の上限。未指定なら質量の上限照合は未検証 |
 | `volume_max` | 任意 | cm³ | 体積の上限。未指定なら体積の上限照合は未検証（体積の測定値自体は質量算出に使う） |
 | `envelope` | 必須 | mm（3軸） | 外形が収まる上限の箱 |
@@ -191,7 +193,8 @@ part mounting_bracket {
 - 製造規則は最小穴径・最小フランジ（脚長の小さい方）・最小肉厚
   （`wall_min_mm`）・曲げ半径を、読み戻し測定値で照合します。
   規則が未宣言の項目は未検証です。
-- DXF展開輪郭の展開幅は曲げ代の近似式（K=0.5）で求めます。
+- DXF展開輪郭の展開幅は曲げ代の近似式で求めます。K係数は
+  カタログ参照仕様ではカタログ値、非参照仕様では従来近似K=0.5です。
   近似の妥当性そのものは未検証であり、検査は宣言と近似式どおりに
   書き出され読み戻せることまでを確かめます。
 
@@ -214,3 +217,37 @@ part mounting_bracket {
   STEP/STL（DXFも宣言時）書き出し・読み戻し測定・判定で、外形・穴径／位置・
   板厚・端距離（読み戻し外形の端まで）・DXF輪郭（曲げなしのため
   `length` × `width` そのまま、曲げ線なし）を照合します。
+
+段5bの材料カタログ（ADR 0006 決定6・決定8の5b行）:
+
+- カタログは `materials/catalog.json` に置きます。形式は
+  `{"schema": "sumitsubo-material-catalog-v1", "version": "1",
+  "materials": [{"id": ..., "density": {"value": ..., "unit": "g/cm3",
+  "source": ...}, "k_factor_table": [{"process": ...,
+  "thickness_mm": {"min": ..., "max": ...},
+  "bend_radius_over_thickness": {"min": ..., "max": ...},
+  "k_factor": ..., "source": ...}]}]}` で、範囲は両端を含みます。
+  密度とK係数の値ごとに出典（`source`）が必須で、出典が無い場合は
+  「出典なし」と明記します（捏造しません）。
+- 部品仕様は `material.catalog: {"id": "aluminum_5052", "version": "1"}`
+  で参照します（`material.name` と `id` は一致必須）。カタログ読み取りは
+  `effects.reads` に `"materials"` の宣言が必須で、未宣言の場合は
+  カタログを読まず段1で理由付き不合格になります。版不一致、カタログ不在、
+  材料id不在、直接書いた `density_g_cm3` とカタログ密度の食い違いも
+  段1で弾きます。カタログの場所は駆動部・チェッカ・出所証明CLIの
+  `--materials` で指定でき、既定は `materials/catalog.json` です。
+- 解決は段1チェッカが行い、解決結果（密度・K・出典）とカタログの
+  SHA-256 が検査結果の `material_catalog` に載ります。質量はカタログ密度、
+  DXF展開幅はカタログKで計算し、判定器が仕様の参照・明示宣言と照合します。
+  カタログのハッシュは段4マニフェストにも入り、改変で検証が落ちます。
+- K係数の明示宣言（未決定事項4の決定）: 出典なしK=0.5は既定値として
+  自動適用しません。カタログ参照仕様が曲げ展開にKを使う場合は
+  `material.k_factor: {"value": 0.5, "source": "出典なし（...）"}` を
+  明示宣言し、カタログ表の該当範囲（工法×板厚範囲×内側曲げ半径/板厚範囲）
+  の値・出典と一致した場合にだけ使います。明示宣言が無い場合と表の
+  範囲外の場合は `k_factor` と `dxf_flat_pattern` が `unverified` になり、
+  DXFは書き出されません。K値の妥当性は未検証である表示を残します。
+  既存の非参照仕様は互換のため従来近似K=0.5のままです。
+- 正常例は `examples/mounting_bracket_catalog.json`（直接密度なし、
+  カタログ密度とKで質量・DXFを計算）、未宣言読み取りの壊した例は
+  `examples/invalid_material_catalog_undeclared.json` です。

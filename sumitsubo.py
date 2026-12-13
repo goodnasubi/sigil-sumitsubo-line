@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sumitsubo 段2・段3 駆動 CLI（薄い駆動部）。
+"""Sumitsubo 段2・段3・段5b 駆動 CLI（薄い駆動部）。
 
 仕様 JSON（part_type: l_bracket / flat_panel）から板金部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
@@ -8,6 +8,12 @@
 
 流れ:
   1. 段1チェッカ（checker.sigil）を実行する。fail なら生成へ進まない。
+     材料カタログ参照（material.catalog）がある仕様では、effects.reads に
+     "materials" が宣言されている場合にだけカタログ（--materials、既定は
+     materials/catalog.json）をチェッカへ渡して解決させる（段5b）。
+     解決した密度・K係数とカタログの SHA-256 は測定JSONへ載せて判定器へ渡す。
+     K が解決できていない（表の範囲外・明示宣言なし）場合は DXF を
+     書き出さず、判定で未検証になる（既定値で代用しない）。
   2. 効果境界検査: 書き出しは仕様 effects.writes で宣言された形式・
      フォルダのみ。network が none でない、machine_send が true の場合は
      進まない。宣言外形式・宣言フォルダ外への書き出し要求は弾き、
@@ -24,6 +30,7 @@
                [--judge-spec <判定用仕様JSON>] [--measure-step <STEP>]
                [--sigil <sigilバイナリ>] [--python <build123d入りPython>]
                [--checker <事前build済みチェッカ>] [--judge <事前build済み判定器>]
+               [--materials <材料カタログJSON>]
 
   --format     書き出す形式（繰り返し可）。既定は宣言された全形式。
   --out-dir    書き出しフォルダの要求。宣言フォルダと一致しなければ弾く。
@@ -35,8 +42,12 @@
   --checker / --judge 事前 build 済みバイナリ。指定が無ければ sigil で
                その場で build する（checker.sigil / judge.sigil は
                このファイルと同じフォルダにある前提）。
+  --materials  材料カタログ JSON。既定はこのファイルと同じフォルダの
+               materials/catalog.json。仕様が参照し読み取りを宣言した場合
+               にだけ読む。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -137,7 +148,12 @@ def supported_shape_problems(spec):
     return problems
 
 
-def generation_params(spec):
+def catalog_ref(spec):
+    ref = spec.get("material", {}).get("catalog")
+    return ref if isinstance(ref, dict) else None
+
+
+def generation_params(spec, resolved_catalog=None):
     holes = []
     for h in spec.get("holes", []) or []:
         holes.append({
@@ -162,6 +178,23 @@ def generation_params(spec):
         length_mm = dim_nominal(spec, "flange_length")
         width_mm = dim_nominal(spec, "flange_width")
         height_mm = dim_nominal(spec, "height")
+    # K係数: カタログ参照仕様は解決済みの場合にだけカタログ値を使い、
+    # 解決できていなければ null（DXFを書かない）。非参照仕様は従来近似0.5。
+    # flat_panel は曲げなしのため null。
+    if part_type == "flat_panel":
+        k_factor = None
+    elif catalog_ref(spec) is not None:
+        if resolved_catalog and resolved_catalog.get("k_status") == "resolved":
+            k_factor = resolved_catalog.get("k_factor")
+        else:
+            k_factor = None
+    else:
+        k_factor = 0.5
+    if resolved_catalog and resolved_catalog.get("density_g_cm3") is not None:
+        density = resolved_catalog.get("density_g_cm3")
+    else:
+        density = spec.get("material", {}).get("density_g_cm3")
+    ref = catalog_ref(spec)
     return {
         "part_type": part_type,
         "length_mm": length_mm,
@@ -169,6 +202,10 @@ def generation_params(spec):
         "height_mm": height_mm,
         "thickness_mm": spec["material"]["thickness_mm"]["nominal"],
         "bend_radius_mm": bend_radius,
+        "k_factor": k_factor,
+        "density_g_cm3": density,
+        "material_catalog": ({"id": ref.get("id"), "version": ref.get("version")}
+                             if ref else None),
         "holes": holes,
         "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }
@@ -188,6 +225,8 @@ def main(argv=None):
                     help="build123d入りPython（既定: 環境変数SUMITSUBO_PYTHON、現在のPython）")
     ap.add_argument("--checker", help="事前build済み段1チェッカ")
     ap.add_argument("--judge", help="事前build済み判定器")
+    ap.add_argument("--materials", default=str(HERE / "materials" / "catalog.json"),
+                    help="材料カタログJSON（既定: materials/catalog.json）")
     args = ap.parse_args(argv)
 
     spec_path = Path(args.spec)
@@ -205,6 +244,10 @@ def main(argv=None):
                 return rejection("input", "sigilバイナリが見つからない（--sigil か環境変数SIGILで指定する）")
             checker = build_sigil_program(args.sigil, HERE / "checker.sigil", workdir)
         checker_argv = [checker, str(spec_path), "--require-read", "spec"]
+        ref = catalog_ref(spec)
+        reads_declared = spec.get("effects", {}).get("reads", []) or []
+        if ref is not None and "materials" in reads_declared:
+            checker_argv += ["--materials", args.materials]
         declared_writes = spec.get("effects", {}).get("writes", []) or []
         requested = args.formats or [w.get("format") for w in declared_writes]
         for fmt in requested:
@@ -218,6 +261,24 @@ def main(argv=None):
                 "overall": "fail", "conformance": "fail",
                 "conformance_reason": "段1チェッカが不合格のため生成へ進まない",
             }, 1)
+
+        # --- 材料カタログの解決結果（段5b） ---
+        # 解決そのものは段1チェッカが行う。ここでは宣言された読み取りの
+        # 範囲でカタログのハッシュを取り、判定器とマニフェストへ渡す。
+        resolved_catalog = None
+        if ref is not None:
+            resolved_catalog = checker_out.get("material_catalog")
+            if not isinstance(resolved_catalog, dict) or not resolved_catalog.get("resolved"):
+                return rejection("material_catalog",
+                                 "材料カタログを解決できていないため生成へ進まない")
+            try:
+                catalog_bytes = Path(args.materials).read_bytes()
+            except OSError as e:
+                return rejection("material_catalog",
+                                 f"材料カタログが無いか読めない: {args.materials}: {e}")
+            resolved_catalog = dict(resolved_catalog)
+            resolved_catalog["sha256"] = hashlib.sha256(catalog_bytes).hexdigest()
+            resolved_catalog["catalog_file"] = Path(args.materials).name
 
         # --- 効果境界検査 ---
         effects = spec.get("effects", {})
@@ -235,10 +296,16 @@ def main(argv=None):
             name = spec.get("name", "part")
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name or ""):
                 return rejection("input", f"部品名がファイル名に使えない: {name!r}")
+            params_preview = generation_params(spec, resolved_catalog)
             for fmt in requested:
                 if fmt not in declared:
                     return rejection("effects_boundary",
                                      f"宣言されていない書き出し形式: {fmt}")
+                if (fmt == "dxf" and params_preview["k_factor"] is None
+                        and params_preview["bend_radius_mm"]):
+                    # Kが解決できていない場合はDXFを書き出さない
+                    # （判定で dxf_flat_pattern / k_factor が未検証になる）。
+                    continue
                 declared_dir = declared[fmt]
                 if args.out_dir is not None:
                     want = Path(args.out_dir)
@@ -266,12 +333,14 @@ def main(argv=None):
             if keepout_box is not None:
                 worker_argv += ["--keepout-box", json.dumps(keepout_box)]
         else:
-            request = {"params": generation_params(spec), "outputs": outputs}
+            request = {"params": generation_params(spec, resolved_catalog), "outputs": outputs}
             request_path = Path(workdir) / "request.json"
             request_path.write_text(json.dumps(request), encoding="utf-8")
             worker_argv = [args.python, str(worker), "generate",
                            "--request", str(request_path)]
         _, measurement = run_json(worker_argv)
+        if isinstance(measurement, dict):
+            measurement["material_catalog"] = resolved_catalog
         measurement_path = Path(workdir) / "measurement.json"
         measurement_path.write_text(json.dumps(measurement), encoding="utf-8")
 

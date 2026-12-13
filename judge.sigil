@@ -9,7 +9,10 @@ module judge
 // stage2 / stage3 / overall / conformance を JSON で出す（ADR 0001 決定3）。
 // 段3は干渉（keepout箱との交差・最小すきま）、製造条件（最小穴径・
 // 最小フランジ・最小肉厚・曲げ半径）、DXF展開輪郭の読み戻し照合である。
-// 展開幅の期待値は worker と同じ近似式（K=0.5）で宣言から計算する。
+// 展開幅の期待値は worker と同じ近似式で宣言から計算する。K係数は、
+// 材料カタログ参照仕様では測定JSONに載るカタログ解決値（段1チェッカが
+// 明示宣言と照合済み）を、非参照仕様では従来近似K=0.5を使う。K値の
+// 妥当性は未検証であり、範囲外・明示宣言なしのKは unverified とする。
 // 検査できない項目は unverified と明示し、合格と偽らない。
 // 測定誤差の許容幅は 1e-6 mm の固定値とし、宣言公差には紛れ込ませない
 // （公差範囲の外側に 1e-6 mm だけ足して比較する）。
@@ -911,6 +914,134 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     }
   }
 
+
+  // --- 材料カタログ（段5b、ADR 0006 決定6） ---
+  // カタログの解決（版・密度・K係数表との照合）は段1チェッカが行い、
+  // 解決結果が測定JSONの material_catalog に載る。判定器は仕様の参照・
+  // 明示宣言・直接書いた密度と解決結果が一致するか照合し、質量は
+  // カタログ密度、DXF展開幅はカタログKで計算する。
+  let catalog_ref = field_idx(&sn, material, "catalog");
+  let has_catalog_ref = catalog_ref >= 0;
+  let meas_catalog = field_idx(&mn, mroot, "material_catalog");
+  let has_meas_catalog = node_kind(&mn, meas_catalog) == 6;
+  let mut catalog_measured = b_null(&mut b);
+  if has_meas_catalog {
+    catalog_measured = copy_node(&mut b, &mn, meas_catalog);
+  }
+  let mut catalog_declared = b_null(&mut b);
+  if material >= 0 {
+    catalog_declared = copy_node(&mut b, &sn, material);
+  }
+  // 平坦ノード表は共有できないため、k_factor 検査用にもう1組写す。
+  let mut k_measured = b_null(&mut b);
+  if has_meas_catalog {
+    k_measured = copy_node(&mut b, &mn, meas_catalog);
+  }
+  let mut k_declared_node = b_null(&mut b);
+  if material >= 0 {
+    k_declared_node = copy_node(&mut b, &sn, material);
+  }
+  let direct_density_idx = field_idx(&sn, material, "density_g_cm3");
+  let mut effective_density = 0.0;
+  let mut has_effective_density = false;
+  if direct_density_idx >= 0 {
+    effective_density = get_num(&sn, direct_density_idx);
+    has_effective_density = true;
+  }
+  let mut catalog_k_status = "none";
+  let mut k_effective = 0.5;
+  let mut k_resolved_flag = false;
+  let mut k_decl_mismatch = false;
+  if !has_catalog_ref && field_idx(&sn, material, "k_factor") >= 0 {
+    add_jcheck(&mut checks, "material_catalog", "fail", "stage2", "material.k_factor は material.catalog 参照と併せて宣言しなければならない（Kの正本は材料カタログ）", catalog_measured, catalog_declared);
+    add_jcheck(&mut checks, "k_factor", "fail", "stage3", "材料カタログ参照なしのK係数宣言は照合できない", k_measured, k_declared_node);
+  } else if !has_catalog_ref && !has_meas_catalog {
+    add_jcheck(&mut checks, "material_catalog", "unverified", "optional", "material.catalog 未参照のため材料カタログの照合は未検証", catalog_measured, catalog_declared);
+    add_jcheck(&mut checks, "k_factor", "unverified", "optional", "材料カタログ未参照のためK係数はカタログで照合していない（L字ブラケットの展開幅は従来近似K=0.5で、値の妥当性は未検証）", k_measured, k_declared_node);
+  } else if !has_catalog_ref && has_meas_catalog {
+    add_jcheck(&mut checks, "material_catalog", "fail", "stage2", "仕様は材料カタログを参照していないのに測定結果にカタログ解決結果がある（仕様と生成条件の不一致）", catalog_measured, catalog_declared);
+    add_jcheck(&mut checks, "k_factor", "fail", "stage3", "仕様と生成条件の材料カタログが一致しないためK係数を照合できない", k_measured, k_declared_node);
+  } else if has_catalog_ref && !has_meas_catalog {
+    add_jcheck(&mut checks, "material_catalog", "fail", "stage2", "仕様が材料カタログを参照しているのにカタログ解決結果が無い（未宣言読み取り・版不一致・カタログ不在等で解決できていない）", catalog_measured, catalog_declared);
+    add_jcheck(&mut checks, "k_factor", "unverified", "stage3", "材料カタログを解決できていないためK係数は未検証", k_measured, k_declared_node);
+  } else {
+    let ref_id = get_str(&sn, field_idx(&sn, catalog_ref, "id"));
+    let ref_version = get_str(&sn, field_idx(&sn, catalog_ref, "version"));
+    let meas_id = get_str(&mn, field_idx(&mn, meas_catalog, "id"));
+    let meas_version = get_str(&mn, field_idx(&mn, meas_catalog, "version"));
+    let meas_density_idx = field_idx(&mn, meas_catalog, "density_g_cm3");
+    catalog_k_status = get_str(&mn, field_idx(&mn, meas_catalog, "k_status"));
+    let mut catalog_problem = "";
+    if ref_id != meas_id || ref_version != meas_version {
+      catalog_problem = "仕様の材料カタログ参照（id・version）がカタログ解決結果と一致しない";
+    } else if get_str(&sn, field_idx(&sn, material, "name")) != ref_id {
+      catalog_problem = "material.name と material.catalog.id が一致しない";
+    } else if !get_bool(&mn, field_idx(&mn, meas_catalog, "resolved")) || !is_num(&mn, meas_density_idx) {
+      catalog_problem = "材料カタログが解決できていない（版不一致・カタログ不在・密度の食い違い等）";
+    } else if direct_density_idx >= 0 && fabs(get_num(&sn, direct_density_idx) - get_num(&mn, meas_density_idx)) > 0.000000001 {
+      catalog_problem = "部品仕様に直接書いた density_g_cm3 が材料カタログの密度と食い違う";
+    }
+    if catalog_problem != "" {
+      add_jcheck(&mut checks, "material_catalog", "fail", "stage2", catalog_problem.clone(), catalog_measured, catalog_declared);
+    } else {
+      effective_density = get_num(&mn, meas_density_idx);
+      has_effective_density = true;
+      add_jcheck(&mut checks, "material_catalog", "pass", "stage2", cat3("材料カタログ参照が解決結果と一致し、質量はカタログ密度で計算する（密度の出典: ", get_str(&mn, field_idx(&mn, meas_catalog, "density_source")), "）"), catalog_measured, catalog_declared);
+    }
+    // K係数: 明示宣言（material.k_factor）とカタログ解決値の一致を見る。
+    let effects_for_k = field_idx(&sn, sroot, "effects");
+    let writes_for_k = arr_items(&sn, field_idx(&sn, effects_for_k, "writes"));
+    let mut dxf_for_k = false;
+    let mut wki = 0;
+    while wki < writes_for_k.len() {
+      if get_str(&sn, field_idx(&sn, int_at(&writes_for_k, wki), "format")) == "dxf" {
+        dxf_for_k = true;
+      }
+      wki = wki + 1;
+    }
+    let k_decl = field_idx(&sn, material, "k_factor");
+    if catalog_problem != "" {
+      add_jcheck(&mut checks, "k_factor", "unverified", "stage3", "材料カタログを解決できていないためK係数は未検証", k_measured, k_declared_node);
+    } else if catalog_k_status == "resolved" {
+      let meas_k_idx = field_idx(&mn, meas_catalog, "k_factor");
+      if !is_num(&mn, meas_k_idx) {
+        add_jcheck(&mut checks, "k_factor", "fail", "stage3", "K係数の解決値が測定結果に無い", k_measured, k_declared_node);
+      } else if k_decl < 0 {
+        k_decl_mismatch = true;
+        add_jcheck(&mut checks, "k_factor", "fail", "stage3", "material.k_factor の明示宣言が無いのにカタログKが使われている（出典なし既定値として自動適用しない）", k_measured, k_declared_node);
+      } else if fabs(num_field(&sn, k_decl, "value") - get_num(&mn, meas_k_idx)) > 0.000000001 || get_str(&sn, field_idx(&sn, k_decl, "source")) != get_str(&mn, field_idx(&mn, meas_catalog, "k_source")) {
+        k_decl_mismatch = true;
+        add_jcheck(&mut checks, "k_factor", "fail", "stage3", "明示宣言した material.k_factor（値・出典）が材料カタログのK係数表と食い違う", k_measured, k_declared_node);
+      } else {
+        k_effective = get_num(&mn, meas_k_idx);
+        k_resolved_flag = true;
+        let mut k_scope = "optional";
+        if dxf_for_k {
+          k_scope = "stage3";
+        }
+        add_jcheck(&mut checks, "k_factor", "pass", k_scope, cat3("明示宣言したK係数が材料カタログの表と一致し、展開幅はカタログ値で計算する。K値の妥当性は未検証（出典: ", get_str(&mn, field_idx(&mn, meas_catalog, "k_source")), "）"), k_measured, k_declared_node);
+      }
+    } else if catalog_k_status == "out_of_range" {
+      let mut k_scope = "optional";
+      if dxf_for_k && is_l_bracket {
+        k_scope = "stage3";
+      }
+      add_jcheck(&mut checks, "k_factor", "unverified", k_scope, "工法・板厚・内側曲げ半径/板厚が材料カタログのK係数表の範囲外のため、K係数は未検証（既定値で代用しない）", k_measured, k_declared_node);
+    } else if catalog_k_status == "undeclared" {
+      let mut k_scope = "optional";
+      if dxf_for_k && is_l_bracket {
+        k_scope = "stage3";
+      }
+      add_jcheck(&mut checks, "k_factor", "unverified", k_scope, "material.k_factor の明示宣言が無いため、カタログのK係数を既定値として使わない（K・DXF展開は未検証）", k_measured, k_declared_node);
+    } else if catalog_k_status == "not_applicable" && is_flat_panel && k_decl >= 0 {
+      add_jcheck(&mut checks, "k_factor", "fail", "stage3", "part_type flat_panel（曲げなし）に material.k_factor が宣言されている（型と宣言の不一致）", k_measured, k_declared_node);
+    } else if catalog_k_status == "not_applicable" {
+      add_jcheck(&mut checks, "k_factor", "unverified", "optional", "曲げが無いためK係数は対象外または未使用", k_measured, k_declared_node);
+    } else {
+      add_jcheck(&mut checks, "k_factor", "unverified", "stage3", "材料カタログを解決できていないためK係数は未検証", k_measured, k_declared_node);
+    }
+  }
+
   // --- 体積・質量上限（宣言があれば stage2） ---
   let volume_cm3 = rb_volume / 1000.0;
   let volume_max_idx = field_idx(&sn, sroot, "volume_max_cm3");
@@ -933,23 +1064,22 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   }
 
   let mass_max_idx = field_idx(&sn, sroot, "mass_max_g");
-  let density_idx = field_idx(&sn, material, "density_g_cm3");
   let mut mass_measured = b_null(&mut b);
-  if has_readback && density_idx >= 0 {
-    mass_measured = b_num(&mut b, volume_cm3 * get_num(&sn, density_idx));
+  if has_readback && has_effective_density {
+    mass_measured = b_num(&mut b, volume_cm3 * effective_density);
   }
   let mut mass_declared = b_null(&mut b);
   if mass_max_idx >= 0 {
     mass_declared = copy_node(&mut b, &sn, mass_max_idx);
   }
-  if mass_max_idx < 0 && density_idx < 0 {
+  if mass_max_idx < 0 && !has_effective_density {
     add_jcheck(&mut checks, "mass", "unverified", "optional", "density/mass_max_g 未宣言のため質量上限の照合は未検証", mass_measured, mass_declared);
-  } else if mass_max_idx < 0 || density_idx < 0 {
-    add_jcheck(&mut checks, "mass", "unverified", "conformance", "density と mass_max_g の一方しか無いため質量上限の照合は未検証", mass_measured, mass_declared);
+  } else if mass_max_idx < 0 || !has_effective_density {
+    add_jcheck(&mut checks, "mass", "unverified", "conformance", "density（直接宣言または材料カタログ）と mass_max_g の一方しか無いため質量上限の照合は未検証", mass_measured, mass_declared);
   } else if !has_readback {
     add_jcheck(&mut checks, "mass", "fail", "stage2", "読み戻し測定が無いため質量を照合できない", mass_measured, mass_declared);
-  } else if volume_cm3 * get_num(&sn, density_idx) <= get_num(&sn, mass_max_idx) + 0.000001 {
-    add_jcheck(&mut checks, "mass", "pass", "stage2", "体積と宣言密度から算出した質量が宣言上限の内側である", mass_measured, mass_declared);
+  } else if volume_cm3 * effective_density <= get_num(&sn, mass_max_idx) + 0.000001 {
+    add_jcheck(&mut checks, "mass", "pass", "stage2", "体積と密度（直接宣言または材料カタログ値）から算出した質量が宣言上限の内側である", mass_measured, mass_declared);
   } else {
     add_jcheck(&mut checks, "mass", "fail", "stage2", "算出した質量が宣言上限を超える", mass_measured, mass_declared);
   }
@@ -1188,6 +1318,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   }
   if !dxf_declared {
     add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "optional", "dxf が書き出し形式に宣言されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
+  } else if has_catalog_ref && is_l_bracket && k_decl_mismatch {
+    add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "明示宣言したK係数が材料カタログと食い違うためDXF展開輪郭を合格としない", dxf_measured, dxf_declared_node);
+  } else if has_catalog_ref && is_l_bracket && !k_resolved_flag && catalog_k_status != "not_applicable" {
+    add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "stage3", "K係数が材料カタログで解決できていない（表の範囲外・明示宣言なし等）ためDXF展開輪郭の照合は未検証（既定値で代用しない）", dxf_measured, dxf_declared_node);
   } else if node_kind(&mn, dxf_meas) != 6 {
     let dxf_err = get_str(&mn, field_idx(&mn, mroot, "dxf_error"));
     if dxf_err != "" {
@@ -1196,7 +1330,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "stage3", "dxf は宣言されているが今回の実行で書き出されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
     }
   } else {
-    // 期待展開幅は worker と同じ近似式（K=0.5）で宣言から計算する。
+    // 期待展開幅は worker と同じ近似式で宣言から計算する（Kはカタログ解決値、非参照時は従来近似0.5）。
     let t_nom = num_field(&sn, thickness_decl, "nominal");
     let mut r_nom = 0.0;
     if bend_status != "fail" {
@@ -1209,7 +1343,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     }
     let mut expected_flat = dim_w.nominal + dim_h.nominal - t_nom;
     if r_nom > 0.0 {
-      expected_flat = dim_w.nominal + dim_h.nominal - 2.0 * (r_nom + t_nom) + 1.5707963267948966 * (r_nom + 0.5 * t_nom);
+      expected_flat = dim_w.nominal + dim_h.nominal - 2.0 * (r_nom + t_nom) + 1.5707963267948966 * (r_nom + k_effective * t_nom);
     }
     if is_flat_panel {
       // 曲げなし: DXF輪郭はそのまま length x width で、曲げ線は無い。
@@ -1228,7 +1362,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         dxf_ok = false;
       }
     } else if r_nom > 0.0 {
-      let bend_allowance = 1.5707963267948966 * (r_nom + 0.5 * t_nom);
+      let bend_allowance = 1.5707963267948966 * (r_nom + k_effective * t_nom);
       if bend_lines.len() != 2 || fabs(get_num(&mn, int_at(&bend_lines, 0)) - (dim_w.nominal - (r_nom + t_nom))) > 0.001 || fabs(get_num(&mn, int_at(&bend_lines, 1)) - (dim_w.nominal - (r_nom + t_nom) + bend_allowance)) > 0.001 {
         dxf_ok = false;
       }
@@ -1280,7 +1414,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       dxi = dxi + 1;
     }
     if dxf_ok {
-      add_jcheck(&mut checks, "dxf_flat_pattern", "pass", "stage3", "DXF輪郭の寸法・原点・曲げ線と穴中心・穴径が宣言と一致する（L字の展開幅はK=0.5の近似式、flat_panelは曲げなしで輪郭そのまま）", dxf_measured, dxf_declared_node);
+      add_jcheck(&mut checks, "dxf_flat_pattern", "pass", "stage3", "DXF輪郭の寸法・原点・曲げ線と穴中心・穴径が宣言と一致する（L字の展開幅はK係数の近似式で、カタログ参照時はカタログ値・非参照時は従来近似K=0.5。K値の妥当性は未検証。flat_panelは曲げなしで輪郭そのまま）", dxf_measured, dxf_declared_node);
     } else {
       add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "DXF展開輪郭の寸法または穴が宣言と一致しない", dxf_measured, dxf_declared_node);
     }
@@ -1415,6 +1549,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   root_fields.push(JsonField.new("name", name_node));
   root_fields.push(JsonField.new("version", version_node));
   root_fields.push(JsonField.new("spec", spec_node));
+  let mut catalog_node = b_null(&mut b);
+  let meas_catalog_out = field_idx(&mn, mroot, "material_catalog");
+  if node_kind(&mn, meas_catalog_out) == 6 {
+    catalog_node = copy_node(&mut b, &mn, meas_catalog_out);
+  }
+  root_fields.push(JsonField.new("material_catalog", catalog_node));
   root_fields.push(JsonField.new("files", files_node));
   root_fields.push(JsonField.new("checks", checks_node));
   root_fields.push(JsonField.new("stage2", stage2_node));

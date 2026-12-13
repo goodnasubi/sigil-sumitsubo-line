@@ -7,6 +7,12 @@ module checker
 // 理由付きで弾き、検査できない項目は unverified と明示して合格と偽らない
 // （ADR 0001 決定3）。幾何生成・実測照合は段2以降で、本チェッカでは
 // 成果物適合判定（conformance）は不合格が無ければ unverified になる。
+// 段5b: material.catalog 参照がある仕様では、effects.reads への "materials"
+// 宣言を必須とし、--materials で渡された版付き材料カタログを解決して
+// 版・密度・K係数表（工法×板厚範囲×曲げ半径/板厚範囲）と照合する
+// （ADR 0006 決定6）。出典なしK=0.5は既定値として自動適用せず、
+// material.k_factor {value, source} の明示宣言がカタログと一致した場合に
+// だけ使う（未決定事項4の決定）。範囲外・宣言なしのKは unverified とする。
 
 pub struct Check {
   id: String,
@@ -60,6 +66,16 @@ pub struct Summary {
   writes: List<WriteDecl>,
   network: String,
   machine_send: Bool,
+  has_catalog: Bool,
+  catalog_id: String,
+  catalog_version: String,
+  catalog_resolved: Bool,
+  catalog_density: Float,
+  catalog_density_unit: String,
+  catalog_density_source: String,
+  k_status: String,
+  k_factor: Float,
+  k_source: String,
   src_root: Int,
   src_material: Int,
   src_envelope: Int,
@@ -128,6 +144,18 @@ fn contains_str(xs: &List<String>, s: String) -> Bool
     i = i + 1;
   }
   return false;
+}
+
+fn fabs(v: Float) -> Float
+  intent "絶対値"
+  requires none
+  ensures none
+  effects none
+{
+  if v < 0.0 {
+    return 0.0 - v;
+  }
+  return v;
 }
 
 fn has_suffix(s: String, suffix: String) -> Bool
@@ -734,6 +762,36 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
     ci = ci + 1;
   }
   let checks_i = b_arr(&mut b, check_items);
+  // 材料カタログの解決結果（段5b）。参照が無ければ null。
+  let mut catalog_i = b_null(&mut b);
+  if s.has_catalog {
+    let cid_i = b_str(&mut b, s.catalog_id.clone());
+    let cver_i = b_str(&mut b, s.catalog_version.clone());
+    let cres_i = b_bool(&mut b, s.catalog_resolved);
+    let mut cdens_i = b_null(&mut b);
+    if s.catalog_resolved {
+      cdens_i = b_num(&mut b, s.catalog_density);
+    }
+    let cunit_i = b_str(&mut b, s.catalog_density_unit.clone());
+    let csrc_i = b_str(&mut b, s.catalog_density_source.clone());
+    let kstatus_i = b_str(&mut b, s.k_status.clone());
+    let mut kfac_i = b_null(&mut b);
+    if s.k_status == "resolved" {
+      kfac_i = b_num(&mut b, s.k_factor);
+    }
+    let ksrc_i = b_str(&mut b, s.k_source.clone());
+    let mut cat_fields = empty_fields();
+    cat_fields.push(JsonField.new("id", cid_i));
+    cat_fields.push(JsonField.new("version", cver_i));
+    cat_fields.push(JsonField.new("resolved", cres_i));
+    cat_fields.push(JsonField.new("density_g_cm3", cdens_i));
+    cat_fields.push(JsonField.new("density_unit", cunit_i));
+    cat_fields.push(JsonField.new("density_source", csrc_i));
+    cat_fields.push(JsonField.new("k_status", kstatus_i));
+    cat_fields.push(JsonField.new("k_factor", kfac_i));
+    cat_fields.push(JsonField.new("k_source", ksrc_i));
+    catalog_i = b_obj(&mut b, cat_fields);
+  }
   let stage1_i = b_str(&mut b, stage1);
   let overall_i = b_str(&mut b, overall);
   let conf_i = b_str(&mut b, conformance);
@@ -748,6 +806,7 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   root_fields.push(JsonField.new("dimensions", dims_i));
   root_fields.push(JsonField.new("holes", holes_i));
   root_fields.push(JsonField.new("effects", effects_i));
+  root_fields.push(JsonField.new("material_catalog", catalog_i));
   root_fields.push(JsonField.new("checks", checks_i));
   root_fields.push(JsonField.new("stage1", stage1_i));
   root_fields.push(JsonField.new("overall", overall_i));
@@ -777,7 +836,7 @@ fn empty_summary() -> Summary
   ensures none
   effects none
 {
-  return Summary { part_type: "", name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_root: -1, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
+  return Summary { part_type: "", name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, has_catalog: false, catalog_id: "", catalog_version: "", catalog_resolved: false, catalog_density: 0.0, catalog_density_unit: "", catalog_density_source: "", k_status: "none", k_factor: 0.0, k_source: "", src_root: -1, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
 }
 
 fn simple_output(id: String, reason: String) -> Output
@@ -946,8 +1005,8 @@ fn dir_problems(dir: String, problems: &mut List<String>)
   }
 }
 
-fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_writes: &List<String>) -> Output
-  intent "仕様 JSON を検査し、要約と検査結果の JSON と終了コードを返す"
+fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_writes: &List<String>, cat_nodes: &List<JsonNode>, cat_root: Int, cat_error: String) -> Output
+  intent "仕様 JSON を検査し、要約と検査結果の JSON と終了コードを返す（材料カタログは cat_nodes/cat_root、読めなかった理由は cat_error）"
   requires none
   ensures none
   effects none
@@ -1150,6 +1209,10 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // material
   let mut material_problems = empty_strings();
+  let mut catalog_problems = empty_strings();
+  let mut k_declared = false;
+  let mut k_decl_value = 0.0;
+  let mut k_decl_source = "";
   let mat_idx = field_idx(&nodes, root, "material");
   summary.src_material = mat_idx;
   if mat_idx >= 0 {
@@ -1160,6 +1223,8 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
       allowed.push("name");
       allowed.push("thickness_mm");
       allowed.push("density_g_cm3");
+      allowed.push("catalog");
+      allowed.push("k_factor");
       check_unknown(&nodes, mat_idx, &allowed, "material", &mut unknown_problems);
       summary.material_name = expect_string(&nodes, mat_idx, "name", "material", &mut type_problems);
       if summary.material_name == "" {
@@ -1183,6 +1248,64 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           }
         } else {
           type_problems.push("material.density_g_cm3 は数値でなければならない");
+        }
+      }
+      // 材料カタログ参照（段5b）: material.catalog {id, version}。
+      let catalog_idx = field_idx(&nodes, mat_idx, "catalog");
+      if catalog_idx >= 0 {
+        summary.has_catalog = true;
+        summary.k_status = "unresolved";
+        if node_kind(&nodes, catalog_idx) != 6 {
+          type_problems.push("material.catalog はオブジェクトでなければならない");
+          catalog_problems.push("material.catalog がオブジェクトでない");
+        } else {
+          let mut cat_allowed = empty_strings();
+          cat_allowed.push("id");
+          cat_allowed.push("version");
+          check_unknown(&nodes, catalog_idx, &cat_allowed, "material.catalog", &mut unknown_problems);
+          summary.catalog_id = expect_string(&nodes, catalog_idx, "id", "material.catalog", &mut type_problems);
+          summary.catalog_version = expect_string(&nodes, catalog_idx, "version", "material.catalog", &mut type_problems);
+          if summary.catalog_id == "" || summary.catalog_version == "" {
+            catalog_problems.push("material.catalog には id と version の両方が必要（空は不可）");
+          }
+          if summary.material_name != "" && summary.catalog_id != "" && summary.material_name != summary.catalog_id {
+            catalog_problems.push(cat3("material.name と material.catalog.id が一致しない: ", summary.material_name.clone(), cat(" / ", summary.catalog_id.clone())));
+          }
+        }
+      }
+      // K係数の明示宣言（段5b、未決定事項4の決定）:
+      // material.k_factor {value, source}。カタログ参照と併せて宣言する。
+      let k_idx = field_idx(&nodes, mat_idx, "k_factor");
+      if k_idx >= 0 {
+        k_declared = true;
+        if !summary.has_catalog {
+          catalog_problems.push("material.k_factor は material.catalog 参照と併せて宣言しなければならない（Kの正本は材料カタログ）");
+        }
+        if node_kind(&nodes, k_idx) != 6 {
+          type_problems.push("material.k_factor はオブジェクトでなければならない");
+          catalog_problems.push("material.k_factor がオブジェクトでない");
+        } else {
+          let mut k_allowed = empty_strings();
+          k_allowed.push("value");
+          k_allowed.push("source");
+          check_unknown(&nodes, k_idx, &k_allowed, "material.k_factor", &mut unknown_problems);
+          let kv_idx = field_idx(&nodes, k_idx, "value");
+          if kv_idx < 0 || !is_num(&nodes, kv_idx) {
+            type_problems.push("material.k_factor.value は数値でなければならない");
+            catalog_problems.push("material.k_factor.value が無いか数値でない");
+          } else {
+            k_decl_value = get_num(&nodes, kv_idx);
+            if k_decl_value <= 0.0 || k_decl_value >= 1.0 {
+              catalog_problems.push("material.k_factor.value は 0 より大きく 1 より小さい値でなければならない");
+            }
+          }
+          k_decl_source = expect_string(&nodes, k_idx, "source", "material.k_factor", &mut type_problems);
+          if k_decl_source == "" {
+            catalog_problems.push("material.k_factor.source が無いか空（出典が無い場合は「出典なし」と明記する）");
+          }
+        }
+        if summary.part_type == "flat_panel" {
+          catalog_problems.push("part_type flat_panel（曲げなし）に material.k_factor が宣言されている（型と宣言の不一致）");
         }
       }
     }
@@ -1684,6 +1807,262 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     effect_problems.push("効果未宣言（effects が無い）");
   }
 
+
+  // 材料カタログの解決（段5b、ADR 0006 決定6）。
+  // effects.reads に "materials" が宣言されている場合にだけカタログを読む
+  // （未宣言の読み取りは理由付きで弾き、カタログの中身は使わない）。
+  let mut k_check_status = "unverified";
+  let mut k_check_scope = "optional";
+  let mut k_check_reason = "材料カタログ未参照のためK係数はカタログで照合していない（L字ブラケットの展開幅は従来近似K=0.5で、値の妥当性は未検証）";
+  if summary.has_catalog {
+    let mut dxf_declared = false;
+    let mut dwi = 0;
+    while dwi < summary.writes.len() {
+      match summary.writes.get(dwi) {
+        Some(w) => {
+          if w.format == "dxf" {
+            dxf_declared = true;
+          }
+        }
+        None => {}
+      }
+      dwi = dwi + 1;
+    }
+    // 生成に使う曲げ半径（宣言下限の最大値。worker/sumitsubo.py と同じ）。
+    let mut bend_r = 0.0;
+    if summary.part_type == "l_bracket" && mfg_idx >= 0 && node_kind(&nodes, mfg_idx) == 6 {
+      let rules_idx3 = field_idx(&nodes, mfg_idx, "rules");
+      if rules_idx3 >= 0 && node_kind(&nodes, rules_idx3) == 6 {
+        let bend_min_idx = field_idx(&nodes, rules_idx3, "bend_radius_min_mm");
+        if bend_min_idx >= 0 && is_num(&nodes, bend_min_idx) {
+          bend_r = get_num(&nodes, bend_min_idx);
+        }
+        if field_idx(&nodes, rules_idx3, "bend_radius_min_vs_thickness") >= 0 && summary.thickness.present && summary.thickness.nominal > bend_r {
+          bend_r = summary.thickness.nominal;
+        }
+      }
+    }
+    if !contains_str(&summary.reads, "materials") {
+      catalog_problems.push("材料カタログの読み取りが effects.reads に宣言されていない（\"materials\" の宣言必須。未宣言の読み取りはしない）");
+    } else if cat_error != "" {
+      catalog_problems.push(cat_error.clone());
+    } else if cat_root < 0 {
+      catalog_problems.push("材料カタログが渡されていない（checker の --materials で版付きカタログを指定する）");
+    } else {
+      let problems_before = catalog_problems.len();
+      if node_kind(&cat_nodes, cat_root) != 6 {
+        catalog_problems.push("材料カタログのトップレベルはオブジェクトでなければならない");
+      } else {
+        let mut cat_top_allowed = empty_strings();
+        cat_top_allowed.push("schema");
+        cat_top_allowed.push("version");
+        cat_top_allowed.push("materials");
+        check_unknown(&cat_nodes, cat_root, &cat_top_allowed, "材料カタログ", &mut catalog_problems);
+        let schema_name = expect_string(&cat_nodes, cat_root, "schema", "材料カタログ", &mut catalog_problems);
+        if schema_name != "sumitsubo-material-catalog-v1" {
+          catalog_problems.push(cat("材料カタログの schema が sumitsubo-material-catalog-v1 でない: ", schema_name));
+        }
+        let cat_version = expect_string(&cat_nodes, cat_root, "version", "材料カタログ", &mut catalog_problems);
+        if cat_version != summary.catalog_version {
+          catalog_problems.push(cat3("材料カタログの版が一致しない: 仕様の参照は ", summary.catalog_version.clone(), cat("、カタログは ", cat_version)));
+        }
+        let materials_idx = field_idx(&cat_nodes, cat_root, "materials");
+        let mut matched_material = -1;
+        let mut matched_count = 0;
+        if materials_idx < 0 || node_kind(&cat_nodes, materials_idx) != 5 {
+          catalog_problems.push("材料カタログの materials は配列でなければならない");
+        } else {
+          let mat_items = arr_items(&cat_nodes, materials_idx);
+          let mut mii = 0;
+          while mii < mat_items.len() {
+            let entry = int_at(&mat_items, mii);
+            if node_kind(&cat_nodes, entry) != 6 {
+              catalog_problems.push("材料カタログの materials の要素はオブジェクトでなければならない");
+            } else if get_str(&cat_nodes, field_idx(&cat_nodes, entry, "id")) == summary.catalog_id {
+              matched_material = entry;
+              matched_count = matched_count + 1;
+            }
+            mii = mii + 1;
+          }
+        }
+        if matched_count == 0 {
+          catalog_problems.push(cat("材料idがカタログに無い: ", summary.catalog_id.clone()));
+        } else if matched_count > 1 {
+          catalog_problems.push(cat("材料idがカタログに重複している: ", summary.catalog_id.clone()));
+        } else {
+          let mut mat_allowed = empty_strings();
+          mat_allowed.push("id");
+          mat_allowed.push("density");
+          mat_allowed.push("k_factor_table");
+          check_unknown(&cat_nodes, matched_material, &mat_allowed, "材料カタログの材料", &mut catalog_problems);
+          // 密度・単位・出典
+          let density_obj = field_idx(&cat_nodes, matched_material, "density");
+          if density_obj < 0 || node_kind(&cat_nodes, density_obj) != 6 {
+            catalog_problems.push("材料カタログの density はオブジェクトでなければならない");
+          } else {
+            let mut dens_allowed = empty_strings();
+            dens_allowed.push("value");
+            dens_allowed.push("unit");
+            dens_allowed.push("source");
+            check_unknown(&cat_nodes, density_obj, &dens_allowed, "材料カタログの density", &mut catalog_problems);
+            let dval_idx = field_idx(&cat_nodes, density_obj, "value");
+            if dval_idx < 0 || !is_num(&cat_nodes, dval_idx) {
+              catalog_problems.push("材料カタログの density.value は数値でなければならない");
+            } else {
+              summary.catalog_density = get_num(&cat_nodes, dval_idx);
+              if summary.catalog_density <= 0.0 {
+                catalog_problems.push("材料カタログの density.value は正でなければならない");
+              }
+            }
+            summary.catalog_density_unit = expect_string(&cat_nodes, density_obj, "unit", "材料カタログの density", &mut catalog_problems);
+            if summary.catalog_density_unit != "g/cm3" {
+              catalog_problems.push(cat("材料カタログの density.unit は g/cm3 でなければならない: ", summary.catalog_density_unit.clone()));
+            }
+            summary.catalog_density_source = expect_string(&cat_nodes, density_obj, "source", "材料カタログの density", &mut catalog_problems);
+            if summary.catalog_density_source == "" {
+              catalog_problems.push("材料カタログの density.source が無いか空（出典が無い場合は「出典なし」と明記する）");
+            }
+            if summary.has_density && fabs(summary.density - summary.catalog_density) > 0.000000001 {
+              catalog_problems.push("部品仕様に直接書いた density_g_cm3 が材料カタログの密度と食い違う");
+            }
+          }
+          // K係数表（工法×板厚範囲×内側曲げ半径/板厚範囲→K、値ごとに出典）
+          let table_idx = field_idx(&cat_nodes, matched_material, "k_factor_table");
+          let mut k_matches = 0;
+          let mut matched_k = 0.0;
+          let mut matched_k_source = "";
+          if table_idx < 0 || node_kind(&cat_nodes, table_idx) != 5 {
+            catalog_problems.push("材料カタログの k_factor_table は配列でなければならない");
+          } else {
+            let table_items = arr_items(&cat_nodes, table_idx);
+            let mut tii = 0;
+            while tii < table_items.len() {
+              let entry = int_at(&table_items, tii);
+              if node_kind(&cat_nodes, entry) != 6 {
+                catalog_problems.push("材料カタログの k_factor_table の要素はオブジェクトでなければならない");
+              } else {
+                let mut entry_allowed = empty_strings();
+                entry_allowed.push("process");
+                entry_allowed.push("thickness_mm");
+                entry_allowed.push("bend_radius_over_thickness");
+                entry_allowed.push("k_factor");
+                entry_allowed.push("source");
+                check_unknown(&cat_nodes, entry, &entry_allowed, "材料カタログの k_factor_table[]", &mut catalog_problems);
+                let entry_process = expect_string(&cat_nodes, entry, "process", "材料カタログの k_factor_table[]", &mut catalog_problems);
+                let thick_range = field_idx(&cat_nodes, entry, "thickness_mm");
+                let ratio_range = field_idx(&cat_nodes, entry, "bend_radius_over_thickness");
+                let mut range_allowed = empty_strings();
+                range_allowed.push("min");
+                range_allowed.push("max");
+                let mut t_min = 0.0;
+                let mut t_max = 0.0;
+                let mut r_min = 0.0;
+                let mut r_max = 0.0;
+                let mut ranges_ok = true;
+                if thick_range < 0 || node_kind(&cat_nodes, thick_range) != 6 || ratio_range < 0 || node_kind(&cat_nodes, ratio_range) != 6 {
+                  catalog_problems.push("材料カタログの thickness_mm / bend_radius_over_thickness は {min, max} オブジェクトでなければならない");
+                  ranges_ok = false;
+                } else {
+                  check_unknown(&cat_nodes, thick_range, &range_allowed, "材料カタログの thickness_mm", &mut catalog_problems);
+                  check_unknown(&cat_nodes, ratio_range, &range_allowed, "材料カタログの bend_radius_over_thickness", &mut catalog_problems);
+                  let tmin_idx = field_idx(&cat_nodes, thick_range, "min");
+                  let tmax_idx = field_idx(&cat_nodes, thick_range, "max");
+                  let rmin_idx = field_idx(&cat_nodes, ratio_range, "min");
+                  let rmax_idx = field_idx(&cat_nodes, ratio_range, "max");
+                  if !is_num(&cat_nodes, tmin_idx) || !is_num(&cat_nodes, tmax_idx) || !is_num(&cat_nodes, rmin_idx) || !is_num(&cat_nodes, rmax_idx) {
+                    catalog_problems.push("材料カタログの範囲 min/max は数値でなければならない");
+                    ranges_ok = false;
+                  } else {
+                    t_min = get_num(&cat_nodes, tmin_idx);
+                    t_max = get_num(&cat_nodes, tmax_idx);
+                    r_min = get_num(&cat_nodes, rmin_idx);
+                    r_max = get_num(&cat_nodes, rmax_idx);
+                    if t_min < 0.0 || t_max < t_min || r_min < 0.0 || r_max < r_min {
+                      catalog_problems.push("材料カタログの範囲は 0 <= min <= max でなければならない");
+                      ranges_ok = false;
+                    }
+                  }
+                }
+                let kval_idx = field_idx(&cat_nodes, entry, "k_factor");
+                let mut entry_k = 0.0;
+                if kval_idx < 0 || !is_num(&cat_nodes, kval_idx) {
+                  catalog_problems.push("材料カタログの k_factor は数値でなければならない");
+                } else {
+                  entry_k = get_num(&cat_nodes, kval_idx);
+                  if entry_k <= 0.0 || entry_k >= 1.0 {
+                    catalog_problems.push("材料カタログの k_factor は 0 より大きく 1 より小さい値でなければならない");
+                  }
+                }
+                let entry_source = expect_string(&cat_nodes, entry, "source", "材料カタログの k_factor_table[]", &mut catalog_problems);
+                if entry_source == "" {
+                  catalog_problems.push("材料カタログの k_factor_table[].source が無いか空（値ごとに出典が必要。無い場合は「出典なし」と明記する）");
+                }
+                if ranges_ok && summary.part_type == "l_bracket" && bend_r > 0.0 && summary.thickness.present && summary.thickness.nominal > 0.0 {
+                  let ratio = bend_r / summary.thickness.nominal;
+                  if entry_process == process_name && summary.thickness.nominal >= t_min && summary.thickness.nominal <= t_max && ratio >= r_min && ratio <= r_max {
+                    k_matches = k_matches + 1;
+                    matched_k = entry_k;
+                    matched_k_source = entry_source;
+                  }
+                }
+              }
+              tii = tii + 1;
+            }
+          }
+          if catalog_problems.len() == problems_before {
+            summary.catalog_resolved = true;
+          }
+          // Kの確定（明示宣言必須。出典なし既定値として自動適用しない）
+          if !summary.catalog_resolved {
+            summary.k_status = "unresolved";
+            k_check_reason = "材料カタログを解決できていないためK係数は未検証";
+          } else if summary.part_type == "flat_panel" {
+            summary.k_status = "not_applicable";
+            k_check_reason = "flat_panel（曲げなし）のためK係数は対象外";
+          } else if bend_r <= 0.0 {
+            summary.k_status = "not_applicable";
+            k_check_reason = "曲げ半径の宣言が無い（鋭角展開）ためK係数は未使用";
+          } else if k_matches == 0 {
+            summary.k_status = "out_of_range";
+            if dxf_declared {
+              k_check_scope = "stage3";
+            }
+            k_check_reason = "工法・板厚・内側曲げ半径/板厚が材料カタログのK係数表の範囲外のため、K係数は未検証（既定値で代用しない）";
+          } else if k_matches > 1 {
+            summary.k_status = "unresolved";
+            catalog_problems.push("材料カタログのK係数表で該当する範囲が複数ある（表の範囲が重なっている）");
+            summary.catalog_resolved = false;
+            k_check_reason = "材料カタログのK係数表の該当範囲が一意でないためK係数は未検証";
+          } else if !k_declared {
+            summary.k_status = "undeclared";
+            summary.k_source = matched_k_source.clone();
+            if dxf_declared {
+              k_check_scope = "stage3";
+            }
+            k_check_reason = "material.k_factor の明示宣言が無いため、カタログのK係数を既定値として使わない（K・DXF展開は未検証）";
+          } else if fabs(k_decl_value - matched_k) > 0.000000001 || k_decl_source != matched_k_source {
+            summary.k_status = "unresolved";
+            catalog_problems.push("明示宣言した material.k_factor（値・出典）が材料カタログのK係数表と食い違う");
+            summary.catalog_resolved = false;
+            k_check_reason = "明示宣言したK係数が材料カタログと食い違うため未検証";
+          } else {
+            summary.k_status = "resolved";
+            summary.k_factor = matched_k;
+            summary.k_source = matched_k_source.clone();
+            k_check_status = "pass";
+            if dxf_declared {
+              k_check_scope = "stage3";
+            }
+            k_check_reason = cat3("明示宣言したK係数が材料カタログの表と一致し、展開幅はカタログ値で計算する。K値の妥当性は未検証（出典: ", matched_k_source, "）");
+          }
+        }
+      }
+    }
+    if catalog_problems.len() > 0 && summary.k_status == "unresolved" {
+      k_check_reason = "材料カタログを解決できていないためK係数は未検証";
+    }
+  }
+
   // 要求効果との静的照合
   let mut req_problems = empty_strings();
   let mut ri = 0;
@@ -1761,6 +2140,14 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     finish_check(&mut checks, "units", "stage1", &unit_problems, "単位は length=mm/mass=g/density=g/cm3/volume=cm3");
   }
   finish_check(&mut checks, "material", "stage1", &material_problems, "材料が指定されている");
+  if summary.has_catalog {
+    finish_check(&mut checks, "material_catalog", "stage1", &catalog_problems, cat3("材料カタログ参照を解決した（密度はカタログ値、出典: ", summary.catalog_density_source.clone(), "）"));
+  } else if catalog_problems.len() > 0 {
+    finish_check(&mut checks, "material_catalog", "stage1", &catalog_problems, "");
+  } else {
+    add_check(&mut checks, "material_catalog", "unverified", "optional", "material.catalog 未参照のため材料カタログの照合は未検証");
+  }
+  add_check(&mut checks, "k_factor", k_check_status, k_check_scope, k_check_reason);
   finish_check(&mut checks, "tolerance", "stage1", &tol_all_problems, "公差に矛盾は無い");
   finish_check(&mut checks, "dimensions", "stage1", &dim_problems, "寸法一覧に問題は無い");
   if holes_idx < 0 {
@@ -1808,10 +2195,10 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   }
   if mass_problems.len() > 0 {
     finish_check(&mut checks, "mass", "stage1", &mass_problems, "");
-  } else if !summary.has_density && !has_mass_max {
+  } else if !summary.has_density && !summary.catalog_resolved && !has_mass_max {
     add_check(&mut checks, "mass", "unverified", "optional", "density/mass_max_g 未指定のため質量検査は未検証");
-  } else if !summary.has_density || !has_mass_max {
-    add_check(&mut checks, "mass", "unverified", "conformance", "density と mass_max_g の一方しか無いため質量の上限照合は未検証");
+  } else if (!summary.has_density && !summary.catalog_resolved) || !has_mass_max {
+    add_check(&mut checks, "mass", "unverified", "conformance", "density（直接宣言または材料カタログ）と mass_max_g の一方しか無いため質量の上限照合は未検証");
   } else {
     add_check(&mut checks, "mass", "unverified", "conformance", "質量の実測照合は幾何生成（段2）が必要なため未検証");
   }
@@ -1892,7 +2279,7 @@ pub fn main() -> Int
 {
   let args = env.args();
   if args.len() == 0 {
-    let out = simple_output("usage", "使い方: checker <仕様JSON> [--require-read <対象名>] [--require-write <形式名>]");
+    let out = simple_output("usage", "使い方: checker <仕様JSON> [--require-read <対象名>] [--require-write <形式名>] [--materials <材料カタログJSON>]");
     console.log(&out.json);
     process.exit(out.code);
     return out.code;
@@ -1906,6 +2293,7 @@ pub fn main() -> Int
   }
   let mut req_reads = empty_strings();
   let mut req_writes = empty_strings();
+  let mut materials_path = "";
   let mut usage_problem = "";
   let mut i = 1;
   while i < args.len() {
@@ -1916,7 +2304,7 @@ pub fn main() -> Int
       }
       None => {}
     }
-    if flag == "--require-read" || flag == "--require-write" {
+    if flag == "--require-read" || flag == "--require-write" || flag == "--materials" {
       if i + 1 >= args.len() {
         usage_problem = cat(flag.clone(), " には値が必要");
         i = args.len();
@@ -1930,8 +2318,10 @@ pub fn main() -> Int
         }
         if flag == "--require-read" {
           req_reads.push(value);
-        } else {
+        } else if flag == "--require-write" {
           req_writes.push(value);
+        } else {
+          materials_path = value;
         }
         i = i + 2;
       }
@@ -1951,7 +2341,47 @@ pub fn main() -> Int
       match json.parse(&text.as_bytes()) {
         Ok(value) => {
           let nodes = value.nodes();
-          let out = evaluate(&nodes, value.root(), &req_reads, &req_writes);
+          let root = value.root();
+          // 材料カタログは、仕様が参照し effects.reads に "materials" を
+          // 宣言している場合にだけ読む（未宣言の読み取りをしない）。
+          let mut cat_nodes = empty_nodes();
+          let mut cat_root = -1;
+          let mut cat_error = "";
+          let mat_idx = field_idx(&nodes, root, "material");
+          let has_catalog_ref = field_idx(&nodes, mat_idx, "catalog") >= 0;
+          let mut materials_declared = false;
+          let eff_idx = field_idx(&nodes, root, "effects");
+          let reads_items = arr_items(&nodes, field_idx(&nodes, eff_idx, "reads"));
+          let mut rdi = 0;
+          while rdi < reads_items.len() {
+            if get_str(&nodes, int_at(&reads_items, rdi)) == "materials" {
+              materials_declared = true;
+            }
+            rdi = rdi + 1;
+          }
+          if has_catalog_ref && materials_declared {
+            if materials_path == "" {
+              cat_error = "材料カタログが渡されていない（checker の --materials で版付きカタログを指定する）";
+            } else {
+              match fs.read(&Path.new(&materials_path)) {
+                Ok(cat_text) => {
+                  match json.parse(&cat_text.as_bytes()) {
+                    Ok(cat_value) => {
+                      cat_nodes = cat_value.nodes();
+                      cat_root = cat_value.root();
+                    }
+                    Err(_) => {
+                      cat_error = cat("材料カタログをJSONとして読めない: ", materials_path.clone());
+                    }
+                  }
+                }
+                Err(_) => {
+                  cat_error = cat("材料カタログが無いか読めない: ", materials_path.clone());
+                }
+              }
+            }
+          }
+          let out = evaluate(&nodes, root, &req_reads, &req_writes, &cat_nodes, cat_root, cat_error);
           console.log(&out.json);
           process.exit(out.code);
           return out.code;
