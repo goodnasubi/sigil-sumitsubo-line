@@ -166,7 +166,7 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
 - 段6h: 理論形状参照の独立したPMI往復は `pmi_theoretical_feature:<id>` で未検証とする。
   断面線の特定、輪郭の偏差測定、公差域の解釈は行わず、現物の適否は未検証。
 - 段6i: `check_gate_tests.py` は `test_*.py` の実ファイルと gate.yml の `python3 test_*.py` の
-  列挙の一致だけを見る（試験が実行されることの保証で、中身の十分さは保証しない）。gate.yml のコメント行は
-  実行とみなさない。他の workflow・手動実行の試験は対象外。
+  列挙の一致だけを見る（試験が実行されることの保証で、中身の十分さは保証しない）。gate.yml の行頭・行末のコメントと
+  引用符の中の文字列は実行とみなさない。他の workflow・手動実行の試験は対象外。
 
 - 後続小段は未決定。

@@ -19,12 +19,32 @@ def actual_tests(root):
     return sorted(path.name for path in Path(root).glob("test_*.py"))
 
 
+def executable_part(line):
+    """行から、行頭・行末の YAML コメントと引用符の中身を除いた、実際に実行される部分を返す。
+
+    ``# ...`` は行頭か空白の直後にあり、引用符の外にあるときだけコメントとみなす。引用符の中の
+    文字列（``echo "python3 test_x.py"`` など）は実行される試験ではないので捨てる。
+    """
+    kept = []
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            continue
+        if char == "#" and (index == 0 or line[index - 1].isspace()):
+            break
+        kept.append(char)
+    return "".join(kept)
+
+
 def gated_tests(workflow):
     names = []
     for line in Path(workflow).read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith("#"):
-            continue
-        names.extend(RUN_PATTERN.findall(line))
+        names.extend(RUN_PATTERN.findall(executable_part(line)))
     return names
 
 

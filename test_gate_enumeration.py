@@ -60,6 +60,32 @@ class GateEnumeration(unittest.TestCase):
         self.assertEqual(proc.returncode, 1)
         self.assertIn("列挙漏れ: test_b.py", proc.stderr)
 
+    def test_trailing_comment_is_not_a_run(self):
+        # 行末コメントに退避しても、試験は実行されないので列挙漏れになる。
+        self.make(["test_a.py", "test_b.py"], ["test_a.py"])
+        with self.workflow.open("a") as handle:
+            handle.write("      - run: echo skipped # python3 test_b.py\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_b.py", proc.stderr)
+
+    def test_quoted_text_is_not_a_run(self):
+        self.make(["test_a.py", "test_b.py"], ["test_a.py"])
+        with self.workflow.open("a") as handle:
+            handle.write("      - run: echo \"python3 test_b.py\"\n")
+            handle.write("      - run: echo 'python3 test_b.py'\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_b.py", proc.stderr)
+
+    def test_env_assignments_and_hash_without_space_are_runs(self):
+        # 実行行の環境変数代入（引用符つき）は実行を妨げない。空白の直後でない # はコメントでない。
+        self.make(["test_a.py"], [])
+        self.workflow.write_text(
+            'jobs:\n      - run: PATH="$PWD/x:$PATH" FOO=a#b python3 test_a.py # note\n')
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])
