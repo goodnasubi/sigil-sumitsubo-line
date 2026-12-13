@@ -2264,13 +2264,25 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut wall_value = 0.0;
   let mut has_wall_value = false;
   if has_readback && is_spacer {
-    // spacer の肉厚は（外径−内径）/2。内径は穴グループ bore の実測径。
+    // spacer の最小肉厚は（外径−内径）/2 から、実測した穴中心と外周軸中心のずれ（偏心量）を引く
+    // （位置公差内の偏心があると最も薄い側の肉厚は同心の場合より小さい）。外周軸か穴軸の中心が
+    // 得られないときは肉厚を決められないので値なし（規則宣言ありなら fail、閉じる）。
     let named_bore = j_find_named(&mn, readback, "hole:bore");
     let bore_axes = arr_items(&mn, field_idx(&mn, named_bore, "axes"));
-    if bore_axes.len() == 1 {
-      wall_value = (arr_num(&mn, rb_bbox, 0) - num_field(&mn, int_at(&bore_axes, 0), "diameter_mm")) / 2.0;
-      has_wall_value = true;
-      wall_measured = b_num(&mut b, wall_value);
+    let named_outer = j_find_named(&mn, readback, "spacer.outer");
+    let outer_axes = arr_items(&mn, field_idx(&mn, named_outer, "axes"));
+    if bore_axes.len() == 1 && outer_axes.len() == 1 {
+      let bc = field_idx(&mn, int_at(&bore_axes, 0), "center_mm");
+      let oc = field_idx(&mn, int_at(&outer_axes, 0), "center_mm");
+      if arr_items(&mn, bc).len() == 2 {
+        if arr_items(&mn, oc).len() == 2 {
+          let ex = arr_num(&mn, bc, 0) - arr_num(&mn, oc, 0);
+          let ey = arr_num(&mn, bc, 1) - arr_num(&mn, oc, 1);
+          wall_value = (arr_num(&mn, rb_bbox, 0) - num_field(&mn, int_at(&bore_axes, 0), "diameter_mm")) / 2.0 - j_sqrt(ex * ex + ey * ey);
+          has_wall_value = true;
+          wall_measured = b_num(&mut b, wall_value);
+        }
+      }
     }
   } else if has_readback && is_flange {
     wall_value = arr_num(&mn, rb_bbox, 2);
@@ -2299,6 +2311,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     let wall_idx2 = field_idx(&mn, readback, "wall_thickness_mm");
     if !is_flat_panel && is_num(&mn, wall_idx2) && get_num(&mn, wall_idx2) < wall_value {
       wall_value = get_num(&mn, wall_idx2);
+    }
+    // u_channel の壁a（y=0側）の実測板厚も最小肉厚の対象に含める
+    let wall_a_idx2 = field_idx(&mn, readback, "wall_a_thickness_mm");
+    if is_channel && is_num(&mn, wall_a_idx2) && get_num(&mn, wall_a_idx2) < wall_value {
+      wall_value = get_num(&mn, wall_a_idx2);
     }
     wall_measured = b_num(&mut b, wall_value);
   }

@@ -311,6 +311,74 @@ def main():
               code != 0 and cs.get("dxf_flat_pattern", {}).get("status") == "fail",
               f"code={code}")
 
+        # ---------------- 最小肉厚の実測（Codex P2 指摘の回帰） ----------------
+        # (m1) spacer: 穴の偏心量（実測の穴中心と外周軸中心のずれ）を肉厚から引く
+        spacer_rule = copy.deepcopy(spacer)
+        spacer_rule["manufacturing"]["rules"]["wall_min_mm"] = 7.75
+        d = case_dir("m1-concentric")
+        code, out = run_driver(spacer_rule, d)
+        cs = checks_by_id(out)
+        check("m1: 同心スペーサは最小肉厚 7.8 で wall_min 7.75 に合格",
+              cs.get("mfg_wall_min", {}).get("status") == "pass"
+              and abs(cs["mfg_wall_min"]["measured"] - 7.8) < 0.001,
+              str(cs.get("mfg_wall_min")))
+        d = case_dir("m1-ecc-gen")
+        ecc_script = d / "build_eccentric_spacer.py"
+        ecc_step = d / "eccentric_spacer.step"
+        ecc_script.write_text(
+            "import sys\n"
+            "from build123d import Cylinder, Pos, export_step\n"
+            "body = Pos(12, 12, 7.5) * Cylinder(radius=12.0, height=15.0)\n"
+            "bore = Pos(12.1, 12, 7.5) * Cylinder(radius=4.2, height=15.0)\n"
+            "export_step(body - bore, sys.argv[1])\n",
+            encoding="utf-8")
+        subprocess.run([BACKEND_PYTHON, str(ecc_script), str(ecc_step)],
+                       check=True, capture_output=True, text=True)
+        d2 = case_dir("m1-ecc-measure")
+        code, out = run_driver(spacer_rule, d2,
+                               extra=("--measure-step", str(ecc_step)))
+        cs = checks_by_id(out)
+        wall = cs.get("mfg_wall_min", {})
+        check("m1: 偏心 0.1mm の実物は最小肉厚 7.7 となり wall_min 7.75 に不合格",
+              wall.get("status") == "fail"
+              and abs(wall.get("measured", 0) - 7.7) < 0.005,
+              str(wall))
+
+        # (m2) u_channel: 壁aの実測板厚も最小肉厚に含める
+        wall_a_script = d2 / "build_thin_wall_a.py"
+        thin_step = d2 / "thin_wall_a.step"
+        wall_a_script.write_text(
+            "import sys\n"
+            "from build123d import Box, Pos, export_step\n"
+            "L, W, H, t, ta = 80.0, 40.0, 25.0, 2.0, 1.8\n"
+            "base = Pos(L/2, W/2, t/2) * Box(L, W, t)\n"
+            "wa = Pos(L/2, ta/2, t + (H-t)/2) * Box(L, ta, H-t)\n"
+            "wb = Pos(L/2, W - t/2, t + (H-t)/2) * Box(L, t, H-t)\n"
+            "export_step(base + wa + wb, sys.argv[1])\n",
+            encoding="utf-8")
+        subprocess.run([BACKEND_PYTHON, str(wall_a_script), str(thin_step)],
+                       check=True, capture_output=True, text=True)
+        chan_rule = copy.deepcopy(channel)
+        chan_rule["material"]["thickness_mm"] = {
+            "nominal": 2.0, "tol_plus": 0.3, "tol_minus": 0.3}
+        chan_rule["manufacturing"]["rules"]["wall_min_mm"] = 1.9
+        d3 = case_dir("m2-thin-wall-a")
+        code, out = run_driver(chan_rule, d3,
+                               extra=("--measure-step", str(thin_step)))
+        cs = checks_by_id(out)
+        wall = cs.get("mfg_wall_min", {})
+        check("m2: 壁aだけ 1.8mm（板厚公差 ±0.3 内）でも最小肉厚 1.8 となり wall_min 1.9 に不合格",
+              cs.get("thickness", {}).get("status") == "pass"
+              and wall.get("status") == "fail"
+              and abs(wall.get("measured", 0) - 1.8) < 0.005,
+              f"thickness={cs.get('thickness')} wall={wall}")
+        d4 = case_dir("m2-control")
+        code, out = run_driver(chan_rule, d4)
+        cs = checks_by_id(out)
+        check("m2: 対照（壁a・壁bとも 2.0mm）は wall_min 1.9 に合格",
+              cs.get("mfg_wall_min", {}).get("status") == "pass",
+              str(cs.get("mfg_wall_min")))
+
         # ---------------- 標準締結部品参照 ----------------
         def assembly_case(name, mutate=None, extra=()):
             d = case_dir(name)
