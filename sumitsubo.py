@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sumitsubo 段2・段3・段5b・段5c 駆動 CLI（薄い駆動部）。
+"""Sumitsubo 段2・段3・段5b・段5c・段5d 駆動 CLI（薄い駆動部）。
 
 仕様 JSON（part_type: l_bracket / flat_panel）から板金部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
@@ -167,6 +167,7 @@ def generation_params(spec, resolved_catalog=None):
     holes = []
     for h in spec.get("holes", []) or []:
         holes.append({
+            "id": h.get("id"),
             "centers_mm": h.get("centers_mm", []),
             "diameter_mm": h.get("diameter_mm", {}).get("nominal"),
         })
@@ -612,6 +613,12 @@ def main(argv=None):
             keepout_box = spec.get("clearance", {}).get("keepout_box_mm")
             if keepout_box is not None:
                 worker_argv += ["--keepout-box", json.dumps(keepout_box)]
+            # 名前つき形状要素の特定（段5d）には部品型と穴グループが要る。
+            if spec.get("part_type"):
+                worker_argv += ["--part-type", spec["part_type"]]
+            hole_groups = generation_params(spec, resolved_catalog)["holes"]
+            if hole_groups:
+                worker_argv += ["--holes", json.dumps(hole_groups)]
         else:
             request = {"params": generation_params(spec, resolved_catalog), "outputs": outputs}
             request_path = Path(workdir) / "request.json"

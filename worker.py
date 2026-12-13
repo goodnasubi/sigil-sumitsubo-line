@@ -38,6 +38,15 @@ bend_note に残す（judge 側で曲げ半径検査が不合格になる）。
 keepout_box_mm が与えられた場合は、生成物とその箱との交差体積と
 最小距離を測定する（干渉・最小すきまの判定は judge 側）。
 
+段5d 名前つき形状要素（named_features）: part_type が定める名前
+（l_bracket: base.bottom / base.top / base.front / wall.outer /
+wall.inner / wall.top / end.x0 / end.x1、flat_panel: panel.bottom /
+panel.top / panel.edge_x0 / panel.edge_x1 / panel.edge_y0 /
+panel.edge_y1）と穴グループ hole:<穴id> を、実形状の平面・円筒面から
+幾何で特定して測定する（平面は法線・面上の点・面積、穴は軸中心・
+軸方向・直径）。面の番号は使わない。特定できない要素は一覧に
+入れず、判定側で理由付き不合格になる。
+
 DXF は板金展開輪郭である。展開幅は曲げ代の近似式
   展開幅 = width + height - 2*(R+t) + (pi/2)*(R+K*t)   （R>0）
   展開幅 = width + height - t                          （R=0、鋭角）
@@ -238,12 +247,13 @@ def _vec(v):
     return [round(float(v.X), 6), round(float(v.Y), 6), round(float(v.Z), 6)]
 
 
-def measure(shape, keepout_box=None):
+def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
     from build123d import Box, GeomType, Pos
     from OCP.BRepAdaptor import BRepAdaptor_Surface
 
     bb = shape.bounding_box()
     cylinders = []
+    plane_faces = []
     plane_offsets = {"x": set(), "y": set(), "z": set()}
     faces = shape.faces()
     for f in faces:
@@ -275,6 +285,12 @@ def measure(shape, keepout_box=None):
                 continue
             offset = [center.X, center.Y, center.Z][axis_i]
             plane_offsets["xyz"[axis_i]].add(round(float(offset), 6))
+            plane_faces.append({
+                "normal": [round(float(n.X), 6), round(float(n.Y), 6),
+                           round(float(n.Z), 6)],
+                "point_mm": _vec(center),
+                "area_mm2": round(float(f.area), 6),
+            })
 
     offsets = {k: sorted(v) for k, v in plane_offsets.items()}
     # 板厚: 底板は z 最小オフセットとその次、壁は y 最大オフセットと
@@ -304,6 +320,9 @@ def measure(shape, keepout_box=None):
             "diameter_mm": round(c["radius_mm"] * 2.0, 6),
             "axis_direction": d,
         }
+
+    named_features = _named_features(
+        part_type, plane_faces, holes, hole_groups or [])
 
     is_valid = shape.is_valid
     if callable(is_valid):
@@ -340,8 +359,114 @@ def measure(shape, keepout_box=None):
         "cylindrical_faces": cylinders,
         "holes": sorted(holes.values(), key=lambda h: (h["center_mm"][0], h["center_mm"][1])),
         "bend_radius_mm": round(min(bend_radii), 6) if bend_radii else None,
+        "named_features": named_features,
         "keepout": keepout,
     }
+
+
+
+def _pick_plane(plane_faces, axis, sign, pick):
+    """法線が axis 方向（sign 付き）の平面から、座標の最小／最大の面を選ぶ。
+
+    同一平面に複数の面がある場合は面積の大きい方を代表にする。
+    pick="min"/"max" は axis 座標の小さい／大きい側。
+    """
+    cands = [f for f in plane_faces
+             if abs(f["normal"][axis] - sign) < 1e-6]
+    if not cands:
+        return None
+    coords = sorted({round(f["point_mm"][axis], 6) for f in cands})
+    if pick == "min":
+        target = coords[0]
+    elif pick == "max":
+        target = coords[-1]
+    else:
+        raise ValueError(f"未知の pick: {pick!r}")
+    same = [f for f in cands if abs(f["point_mm"][axis] - target) < 1e-6]
+    return max(same, key=lambda f: f["area_mm2"])
+
+
+# 型が定める名前つき平面要素: 名前 -> (軸, 法線の符号, 選び方)
+_PLANE_FEATURES = {
+    "l_bracket": [
+        ("base.bottom", 2, -1, "min"),
+        ("base.top", 2, 1, "min"),
+        ("base.front", 1, -1, "min"),
+        ("wall.outer", 1, 1, "max"),
+        ("wall.inner", 1, -1, "max"),
+        ("wall.top", 2, 1, "max"),
+        ("end.x0", 0, -1, "min"),
+        ("end.x1", 0, 1, "max"),
+    ],
+    "flat_panel": [
+        ("panel.bottom", 2, -1, "min"),
+        ("panel.top", 2, 1, "max"),
+        ("panel.edge_x0", 0, -1, "min"),
+        ("panel.edge_x1", 0, 1, "max"),
+        ("panel.edge_y0", 1, -1, "min"),
+        ("panel.edge_y1", 1, 1, "max"),
+    ],
+}
+
+
+def _named_features(part_type, plane_faces, measured_holes, hole_groups):
+    """名前つき形状要素を実形状の測定から組み立てる（段5d）。
+
+    平面は法線の向きと座標で特定し、穴グループは宣言中心・直径に
+    一致する測定穴軸を束ねる。特定できない要素は返さない。
+    """
+    features = []
+    for name, axis, sign, pick in _PLANE_FEATURES.get(part_type, []):
+        face = _pick_plane(plane_faces, axis, sign, pick)
+        if face is None:
+            continue
+        # base.top と wall.top が同じ面を指す場合（壁が無い等）は
+        # base.top としてだけ出し、wall.top は特定できないものとする。
+        if name == "wall.top" and any(
+                f["name"] == "base.top"
+                and f["point_mm"][2] == face["point_mm"][2]
+                for f in features):
+            continue
+        if name == "wall.inner" and any(
+                f["name"] == "base.front"
+                and f["point_mm"][1] == face["point_mm"][1]
+                for f in features):
+            continue
+        features.append({
+            "name": name,
+            "kind": "plane",
+            "normal": face["normal"],
+            "point_mm": face["point_mm"],
+            "area_mm2": face["area_mm2"],
+        })
+    holes_list = list(measured_holes.values())
+    for group in hole_groups:
+        gid = group.get("id")
+        if not gid:
+            continue
+        axes = []
+        for center in group.get("centers_mm", []):
+            match = None
+            for h in holes_list:
+                if (abs(h["center_mm"][0] - center[0]) < 1e-4
+                        and abs(h["center_mm"][1] - center[1]) < 1e-4
+                        and abs(h["diameter_mm"]
+                                - group.get("diameter_mm", -1)) < 1e-4):
+                    match = h
+                    break
+            if match is not None:
+                axes.append({
+                    "center_mm": match["center_mm"],
+                    "axis_direction": match["axis_direction"],
+                    "diameter_mm": match["diameter_mm"],
+                })
+        features.append({
+            "name": f"hole:{gid}",
+            "kind": "hole_group",
+            "axes": axes,
+            "declared_center_count": len(group.get("centers_mm", [])),
+        })
+    return features
 
 
 def flat_pattern(p):
@@ -443,7 +568,8 @@ def cmd_generate(request_path):
     result = {
         "ok": True,
         "mode": "generate",
-        "generated": quiet(measure, part, keepout_box),
+        "generated": quiet(measure, part, keepout_box,
+                           params.get("part_type"), params.get("holes")),
         "bend_note": bend_note(params),
         "files": [],
         "readback": None,
@@ -482,7 +608,8 @@ def cmd_generate(request_path):
     if step_path is not None:
         try:
             back = quiet(import_step, str(step_path))
-            measured = quiet(measure, back, keepout_box)
+            measured = quiet(measure, back, keepout_box,
+                             params.get("part_type"), params.get("holes"))
             # 壊れた STEP は例外にならず空形状で返ることがある（実測）。
             if measured["solid_count"] == 0 or measured["face_count"] == 0:
                 result["readback_error"] = "STEP読み戻しで形状が得られなかった（空形状）"
@@ -495,12 +622,12 @@ def cmd_generate(request_path):
     return 0
 
 
-def cmd_measure(step_path, keepout_box=None):
+def cmd_measure(step_path, keepout_box=None, part_type=None, hole_groups=None):
     from build123d import import_step
 
     try:
         shape = quiet(import_step, str(step_path))
-        measured = quiet(measure, shape, keepout_box)
+        measured = quiet(measure, shape, keepout_box, part_type, hole_groups)
         # 壊れた STEP は例外にならず空形状で返ることがある（実測）。
         if measured["solid_count"] == 0 or measured["face_count"] == 0:
             return fail("STEP読み戻し失敗: 形状が得られなかった（空形状）")
@@ -830,6 +957,9 @@ def constraint_measure(constraint, shapes, transforms):
 
 def basic_measure(shape):
     bb_min, bb_max = shape_aabb(shape)
+    named_features = _named_features(
+        part_type, plane_faces, holes, hole_groups or [])
+
     is_valid = shape.is_valid
     if callable(is_valid):
         is_valid = is_valid()
@@ -975,6 +1105,8 @@ def main(argv=None):
     mea = sub.add_parser("measure")
     mea.add_argument("--step", required=True)
     mea.add_argument("--keepout-box", help="keepout箱のJSON（min_mm/max_mm）")
+    mea.add_argument("--part-type", help="部品型（名前つき形状要素の特定用、段5d）")
+    mea.add_argument("--holes", help="穴グループのJSON（id/centers_mm/diameter_mm、段5d）")
     asm = sub.add_parser("assembly")
     asm.add_argument("--request", required=True)
     args = ap.parse_args(argv)
@@ -984,7 +1116,8 @@ def main(argv=None):
         if args.mode == "assembly":
             return cmd_assembly(args.request)
         keepout_box = json.loads(args.keepout_box) if args.keepout_box else None
-        return cmd_measure(args.step, keepout_box)
+        hole_groups = json.loads(args.holes) if args.holes else None
+        return cmd_measure(args.step, keepout_box, args.part_type, hole_groups)
     except Exception as e:
         log(f"error: {type(e).__name__}: {e}")
         return fail(f"{type(e).__name__}: {e}")

@@ -3,8 +3,8 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、段5小段5c（アセンブリ仕様と
-部品間干渉）まで進んでいます。設計仕様の
+（出所証明とレビュー画面）が完了し、段5小段5d（幾何公差と
+名前つき形状要素）まで進んでいます。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
 生成し、書き出した STEP を読み戻して
@@ -48,22 +48,22 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a〜5c完了、5d〜5f未実装）** |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a〜5d完了、5e・5f未実装）** |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了、段5進行中（5a〜5c完了、5d〜5f未実装）。部品型判別子
+**段4完了、段5進行中（5a〜5d完了、5e・5f未実装）。部品型判別子
 `part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
 板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
 DXF輪郭の書き出しに加えて、版付き材料カタログ（`materials/catalog.json`）
 の参照（密度とK係数表）と、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
-段5の残り（幾何公差、STEP AP242 の PMI、フランジ／シャフト）は
-未実装です。**
+幾何公差（`datums`／`geometric_tolerances`）のモデル上検査も使えます。
+段5の残り（STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -125,6 +125,24 @@ typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束
 `overall`／`conformance` で出ます。部品単体の段2・段3適合は
 アセンブリ実行では再検証せず未検証と表示します。
 
+段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
+`examples/mounting_bracket_geometric.json`）で、付着先を面の番号ではなく
+型が定める名前つき形状要素（`base.bottom`、`wall.outer`、
+`hole:mount_holes` 等）で指します。種類は ISO 1101 に対応する
+平面度・平行度・直角度・位置度・同軸度の5種で、それ以外は未対応として
+段1で弾きます。段1チェッカが付着先・データムの存在と種類適合、
+データム定義、公差値、位置度・同軸度の直径公差域の明示、位置度と
+`holes[].position_tol_mm` の等価（`value_mm = 2×position_tol_mm`、
+ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワーカーが
+実形状から名前つき形状要素を特定して法線・穴軸を測定し、判定器が
+公称幾何関係（平行・直角・位置度の中心ずれ・同軸）の矛盾を必須検査
+（`scope=stage5d`）として判定します（不合格なら総合も fail）。
+現物が公差内かは製造後検査の領域であり、生成モデルでは検証できない
+ため、`geometric_tolerance_physical`（`scope=optional`、`unverified`）で
+範囲外・未検証と毎回明示し、総合判定は落としません（未決定事項1の
+決定、typesafe-ai判定）。宣言の写しと形状要素の測定は結果JSONに含め、
+段5eのPMI照合へ接続します。
+
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
 バックエンドの版（版固定した依存一式の導入版）・検査結果・生成物
 （STEP/STL/DXF）の SHA-256 をマニフェスト（正規化 JSON、時刻を含まない）に
@@ -145,7 +163,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 
 ### まだできないこと
 
-- 段5の残り（5d〜5f）: 幾何公差、STEP AP242 の PMI 書き出し、
+- 段5の残り（5e・5f）: STEP AP242 の PMI 書き出し、
   `round_flange`／`stepped_shaft`。実装はありません（
   [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
   [調査メモ](docs/stage5-research.md)があります）。
@@ -155,7 +173,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
   弾きます。
 - 曲面どうしの接触面積の測定。接触面積は平面どうしの接触で測ります
   （自由形状の外部STEP keepout 自体は段5cで使えます）。
-- 幾何公差（直角度・平行度など）の表し方と検査（ADR 0004 未決定事項3）。
+- 平面度・平行度・直角度・位置度・同軸度以外の幾何公差（真直度・真円度・円筒度・傾斜度・対称度・振れ・輪郭度）。現物が幾何公差内かどうかの検査（製造後検査の領域で、未検証と明示します）。
 - 通信や製造機への直接送信を宣言した設計の実行。人間の承認境界はまだ無く、
   `effects.network` が `none` でない、または `effects.machine_send` が
   `false` でない仕様は生成へ進みません。
@@ -201,6 +219,10 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5c.py
 # アセンブリの正常仕様（2部品＋keepout箱。参照パスは仕様ファイル基準）
 python3 sumitsubo.py examples/sensor_mount_assembly.json --python .venv/bin/python
 # --no-prune で前段の絞り込みをせず全対を詳細測定できる
+# テスト（段5d: 幾何公差の正常系・壊した宣言・公称関係矛盾・現物公差の範囲外表示）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5d.py
+# 幾何公差の正常仕様（平面度・平行度・直角度・位置度）
+python3 sumitsubo.py examples/mounting_bracket_geometric.json --python .venv/bin/python
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -230,7 +252,10 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
 段2・段3必須集合の判定 `stage2`／`stage3`、総合判定 `overall`、
 成果物適合判定 `conformance` が入ります。アセンブリ仕様の出力には
 `stage5c` と対・拘束ごとの checks、アセンブリ測定の写し `assembly` が
-入ります（部品単体の適合は `part_conformance: "unverified"`）。`examples/` には正常な板金ブラケット仕様
+入ります（部品単体の適合は `part_conformance: "unverified"`）。
+部品仕様の出力には段5dの `stage5d`、幾何公差の宣言の写し
+（`datums`／`geometric_tolerances`）、名前つき形状要素の測定
+（`named_features`）も入ります。`examples/` には正常な板金ブラケット仕様
 （`mounting_bracket.json`、角原点）、材料カタログ参照の正常仕様
 （`mounting_bracket_catalog.json`）、正常な平板パネル仕様
 （`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、

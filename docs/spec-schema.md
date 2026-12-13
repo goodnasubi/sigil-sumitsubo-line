@@ -35,6 +35,8 @@
 | `effects.writes` | 必須 | 一覧 | 書き出し先（指定フォルダ）と形式（STEP／STL／DXF 等） |
 | `effects.network` | 必須 | 列挙 | 通信の有無。既定は `none` |
 | `effects.machine_send` | 必須 | 真偽 | 製造機への直接送信。真の場合は人間の承認境界が必須（ADR 0001 決定 7） |
+| `datums` | 任意 | 一覧 | データム宣言 `{id, feature}`（段5d、ADR 0006 決定5）。`feature` は型が定める名前つき形状要素（例 `base.bottom`、`hole:mount_holes`） |
+| `geometric_tolerances` | 任意 | 一覧 | 幾何公差宣言 `{id, kind, feature, value_mm, datums, zone}`（段5d）。種類は平面度・平行度・直角度・位置度・同軸度の5種。現物が公差内かは製造後検査の領域で未検証と明示する |
 
 規則:
 
@@ -60,7 +62,7 @@
 - 正の大きさを持つ寸法（長さ、穴径、板厚等）では、公差を引いた下限が
   0以下になる宣言を矛盾として弾きます。位置座標にはこの制約を
   適用しません（原点近くでは位置公差が座標値より大きくてよいため）。
-- 幾何公差（直角度、平行度等）の表し方は段3以降で検討します（未決定）。
+- 幾何公差は `datums`／`geometric_tolerances` で表します（段5d、§4）。公差値は正の大きさ（mm）で、位置度・同軸度は直径公差域（`zone: diameter`）を明示します。
 
 ## 3. 宣言例（板金ブラケット、構文は未決定のイメージ）
 
@@ -202,7 +204,8 @@ part mounting_bracket {
 
 - 共通項目は `part_type`、`name`、`version`、`units`、`coordinate_system`、
   `material`、`envelope_mm`、`mass_max_g`、`volume_max_cm3`、`clearance`、
-  `manufacturing`、`effects`、`holes`（任意）です。寸法は従来どおり
+  `manufacturing`、`effects`、`holes`（任意）、`datums`／
+  `geometric_tolerances`（任意、段5d）です。寸法は従来どおり
   `dimensions` 配列に `id` で持ちます。
 - 型別項目は必須寸法id集合と許される工法・規則です。
   `l_bracket` は `sheet_metal` で必須id `flange_length`／`flange_width`／
@@ -251,6 +254,57 @@ part mounting_bracket {
 - 正常例は `examples/mounting_bracket_catalog.json`（直接密度なし、
   カタログ密度とKで質量・DXFを計算）、未宣言読み取りの壊した例は
   `examples/invalid_material_catalog_undeclared.json` です。
+
+段5dの幾何公差（ADR 0006 決定5・決定8の5d行）:
+
+- `datums` は `[{"id": "A", "feature": "base.bottom"}]`、`geometric_tolerances`
+  は `[{"id": "wall_perp", "kind": "perpendicularity",
+  "feature": "wall.outer", "value_mm": 0.1, "datums": ["A"]},
+  {"id": "hole_pos", "kind": "position", "feature": "hole:mount_holes",
+  "value_mm": 0.4, "zone": "diameter", "datums": ["A", "B", "C"]}]`
+  の形です。付着先は面の番号ではなく、型が定める名前つき形状要素で
+  指します。平面要素は `l_bracket` が `base.bottom`／`base.top`／
+  `base.front`／`wall.outer`／`wall.inner`／`wall.top`／`end.x0`／
+  `end.x1`、`flat_panel` が `panel.bottom`／`panel.top`／
+  `panel.edge_x0`／`panel.edge_x1`／`panel.edge_y0`／`panel.edge_y1`
+  で、穴は `hole:<穴id>` です。
+- 種類は ISO 1101 の記号に対応する列挙で、実装範囲は平面度
+  （`flatness`、⏥）・平行度（`parallelism`、∥）・直角度
+  （`perpendicularity`、⊥）・位置度（`position`、⌖）・同軸度
+  （`coaxiality`、◎）の5種です。それ以外の種類は未対応として段1で
+  理由付きで弾きます。平面度にはデータムを宣言できません。平行度・
+  直角度・同軸度にはデータムがちょうど1つ、位置度には1〜3つ必要です。
+  平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴、直角度の
+  付着先は平面または穴です。平行度・直角度・位置度のデータムは平面、
+  同軸度のデータムは穴です。位置度・同軸度は直径公差域
+  （`zone: diameter`）の明示が必須で、他の種類には `zone` を宣言
+  できません。`value_mm` は正でなければならず、id の重複、同じ種類・
+  同じ付着先の重複、存在しない形状要素、未定義データム、データムが
+  付着先自身を指す宣言は段1で弾きます。
+- 位置度と `holes[].position_tol_mm` の等価（ADR 0006 未決定事項6の
+  決定）: `position_tol_mm` は中心ずれの半径方向の許容、位置度は直径
+  公差域なので、両方宣言した場合は `value_mm = 2×position_tol_mm` で
+  なければ段1で理由付き不合格になります。
+- モデル上検査（未決定事項1の決定）: ワーカーが実形状の平面・円筒面
+  から名前つき形状要素を特定して法線・面上の点・穴軸を測定し
+  （結果JSONの `named_features`）、判定器が宣言ごとに
+  `geometric_tolerance:<id>`（`scope=stage5d`、必須）で付着先・
+  データムの種類適合と公称幾何関係（平行度の面が平行、直角度の面・
+  穴軸がデータム面と直角、位置度の穴軸が第一データム面と直角で
+  データム面どうしが直角かつ中心ずれが直径公差域の半径以内、同軸度の
+  穴軸が公称で同軸）を照合します。不合格なら総合判定も `fail` です。
+  宣言の写し（`datums`／`geometric_tolerances`）も結果JSONに含め、
+  段5eのPMI照合へ接続します。未宣言の場合は `stage5d` が
+  `unverified` で、幾何公差の検査は任意（`scope=optional`）の未検証と
+  表示します。
+- 現物が公差内かどうかは製造後検査の領域であり、生成モデルでは
+  検証できません。宣言がある場合は `geometric_tolerance_physical`
+  （`scope=optional`、`unverified`）で範囲外・未検証と毎回明示し、
+  総合判定は落としません。モデル上検査の合格は現物の公差内を
+  意味しません。
+- 正常例は `examples/mounting_bracket_geometric.json`、壊した例は
+  `examples/invalid_geometric_position_mismatch.json`（位置度の等価違反）と
+  `examples/invalid_geometric_unknown_feature.json`（存在しない形状要素）です。
 
 ## 5. アセンブリ仕様（段5c、ADR 0006 決定2・3・4）
 
@@ -358,4 +412,5 @@ part mounting_bracket {
   アセンブリ測定の写し `assembly`（インスタンス・対・拘束）が入ります。
   部品単体の段2・段3適合はアセンブリ実行では再検証せず、
   `part_conformance: "unverified"` と表示します（`stage2`／`stage3` は
-  null です）。
+  null です）。部品仕様の幾何公差（段5d）は部品ごとの段1宣言検査までで、
+  モデル上検査はアセンブリ実行では行わず、部品単体適合の未検証に含みます。
