@@ -24,3 +24,4 @@ jobs:
       - run: PATH="$PWD/compiler/target/debug:$PATH" sh test.sh
       - run: pip install -r requirements-backend.txt
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage2.py
+      - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage3.py

@@ -74,14 +74,14 @@ def main():
             return d
 
         # (a) 正常系: STEP/STL が宣言フォルダへ、読み戻しが公差内、stage2 pass。
-        #     未検証が残るため overall/conformance は unverified（分けて表示）。
+        #     段3必須集合も宣言済みのため overall/conformance も pass。
         d = case_dir("a")
         code, out = run_driver(base, d, checker, judge)
         cs = checks_by_id(out)
         check("a: 終了0", code == 0, f"code={code} out={out}")
         check("a: stage2 pass", out.get("stage2") == "pass", str(out.get("stage2")))
-        check("a: overall/conformance unverified",
-              out.get("overall") == "unverified" and out.get("conformance") == "unverified")
+        check("a: overall/conformance pass",
+              out.get("overall") == "pass" and out.get("conformance") == "pass")
         check("a: STEP/STL が宣言フォルダにある",
               (d / "out" / "mounting_bracket.step").is_file()
               and (d / "out" / "mounting_bracket.stl").is_file())
@@ -89,10 +89,10 @@ def main():
                     "hole_position", "hole_diameter", "volume", "mass"):
             check(f"a: {cid} pass", cs.get(cid, {}).get("status") == "pass",
                   str(cs.get(cid)))
-        check("a: 曲げ半径は unverified 明示",
-              cs.get("bend_radius", {}).get("status") == "unverified")
-        check("a: 干渉は unverified 明示",
-              cs.get("interference", {}).get("status") == "unverified")
+        check("a: 曲げ半径は pass（段3）",
+              cs.get("bend_radius", {}).get("status") == "pass")
+        check("a: 干渉は pass（段3）",
+              cs.get("interference", {}).get("status") == "pass")
 
         # (b) パラメータ変更（穴位置・板厚）で再生成し、新しい宣言に追随する。
         spec_b = copy.deepcopy(base)
@@ -148,9 +148,9 @@ def main():
 
         # (e) 宣言外形式・宣言フォルダ外要求は弾かれ、ファイルが作られない。
         d = case_dir("e1")
-        code, out = run_driver(base, d, checker, judge, extra=("--format", "dxf"))
-        check("e: 宣言外形式 dxf を弾く", code == 1 and out.get("stage2") == "fail")
-        check("e: dxf 要求でファイルが作られない", not (d / "out").exists())
+        code, out = run_driver(base, d, checker, judge, extra=("--format", "pdf"))
+        check("e: 宣言外形式 pdf を弾く", code == 1 and out.get("stage2") == "fail")
+        check("e: pdf 要求でファイルが作られない", not (d / "out").exists())
         d = case_dir("e2")
         code, out = run_driver(base, d, checker, judge,
                                extra=("--out-dir", "elsewhere/"))
@@ -187,9 +187,12 @@ def main():
         d = case_dir("g-low-height")
         code, out = run_driver(spec_g, d, checker, judge)
         cs = checks_by_id(out)
-        check("g: 低い高さでも stage2 pass",
-              code == 0 and out.get("stage2") == "pass",
-              f"code={code} stage2={out.get('stage2')}")
+        # 曲げR3は高さ側の脚長2mmに収まらないため段3は fail になるが、
+        # 段2必須集合（外形・板厚等）は通る。
+        check("g: 低い高さでも stage2 pass・stage3 fail",
+              code == 1 and out.get("stage2") == "pass"
+              and out.get("stage3") == "fail",
+              f"code={code} stage2={out.get('stage2')} stage3={out.get('stage3')}")
         check("g: 板厚測定値が 3.0",
               cs.get("thickness", {}).get("measured") == 3.0,
               str(cs.get("thickness")))

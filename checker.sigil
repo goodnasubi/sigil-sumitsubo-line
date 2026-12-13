@@ -1377,19 +1377,50 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   let clearance_idx = field_idx(&nodes, root, "clearance");
   let mut clearance_problems = empty_strings();
   let mut has_keepout = false;
+  let mut has_keepout_box = false;
   if clearance_idx >= 0 {
     if node_kind(&nodes, clearance_idx) != 6 {
       type_problems.push("clearance はオブジェクトでなければならない");
     } else {
       let mut allowed = empty_strings();
       allowed.push("keepout_ref");
+      allowed.push("keepout_box_mm");
       allowed.push("min_gap_mm");
       check_unknown(&nodes, clearance_idx, &allowed, "clearance", &mut unknown_problems);
       let keepout = expect_string(&nodes, clearance_idx, "keepout_ref", "clearance", &mut type_problems);
       has_keepout = keepout != "";
+      let box_idx = field_idx(&nodes, clearance_idx, "keepout_box_mm");
+      if box_idx >= 0 {
+        has_keepout_box = true;
+        if node_kind(&nodes, box_idx) != 6 {
+          type_problems.push("clearance.keepout_box_mm はオブジェクトでなければならない");
+        } else {
+          let mut box_allowed = empty_strings();
+          box_allowed.push("min_mm");
+          box_allowed.push("max_mm");
+          check_unknown(&nodes, box_idx, &box_allowed, "clearance.keepout_box_mm", &mut unknown_problems);
+          let box_min = arr_items(&nodes, field_idx(&nodes, box_idx, "min_mm"));
+          let box_max = arr_items(&nodes, field_idx(&nodes, box_idx, "max_mm"));
+          if box_min.len() != 3 || box_max.len() != 3 {
+            clearance_problems.push("clearance.keepout_box_mm の min_mm/max_mm は数値3要素が必要");
+          } else {
+            let mut axis = 0;
+            while axis < 3 {
+              let lo_idx = int_at(&box_min, axis);
+              let hi_idx = int_at(&box_max, axis);
+              if !is_num(&nodes, lo_idx) || !is_num(&nodes, hi_idx) {
+                type_problems.push("clearance.keepout_box_mm の min_mm/max_mm は数値でなければならない");
+              } else if get_num(&nodes, lo_idx) >= get_num(&nodes, hi_idx) {
+                clearance_problems.push("clearance.keepout_box_mm は各軸で min_mm < max_mm が必要");
+              }
+              axis = axis + 1;
+            }
+          }
+        }
+      }
       let gap_idx = field_idx(&nodes, clearance_idx, "min_gap_mm");
-      if has_keepout && gap_idx < 0 {
-        clearance_problems.push("clearance.keepout_ref 指定時は clearance.min_gap_mm が必須");
+      if (has_keepout || has_keepout_box) && gap_idx < 0 {
+        clearance_problems.push("clearance.keepout_ref/keepout_box_mm 指定時は clearance.min_gap_mm が必須");
       }
       if gap_idx >= 0 {
         if is_num(&nodes, gap_idx) {
@@ -1690,8 +1721,8 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     add_check(&mut checks, "clearance", "unverified", "optional", "clearance 未指定のため干渉条件は未検証");
   } else if clearance_problems.len() > 0 {
     finish_check(&mut checks, "clearance", "stage1", &clearance_problems, "");
-  } else if !has_keepout {
-    add_check(&mut checks, "clearance", "unverified", "optional", "clearance.keepout_ref 未指定のため干渉条件は未検証");
+  } else if !has_keepout && !has_keepout_box {
+    add_check(&mut checks, "clearance", "unverified", "optional", "clearance.keepout_ref/keepout_box_mm 未指定のため干渉条件は未検証");
   } else {
     add_check(&mut checks, "clearance", "pass", "stage1", "keepout と min_gap_mm が宣言されている");
   }

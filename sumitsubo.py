@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Sumitsubo 段2 駆動 CLI（薄い駆動部）。
+"""Sumitsubo 段2・段3 駆動 CLI（薄い駆動部）。
 
-仕様 JSON から板金 L 字ブラケットを生成し、STEP/STL を宣言フォルダへ書き出し、
-書き出した STEP を読み戻して測定し、宣言公差と照合した最終 JSON を
-標準出力へ出す。終了コードは不合格時1、それ以外0
-（stage2 pass かつ overall/conformance が unverified の場合は0）。
+仕様 JSON から板金 L 字ブラケットを生成し、STEP/STL/DXF を宣言フォルダへ
+書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
+照合した最終 JSON を標準出力へ出す。終了コードは不合格時1、それ以外0
+（stage2/stage3 pass かつ overall/conformance が unverified の場合は0）。
 
 流れ:
   1. 段1チェッカ（checker.sigil）を実行する。fail なら生成へ進まない。
@@ -56,13 +56,14 @@ def emit(obj, code):
 
 
 def rejection(check_id, reason):
-    """生成へ進まない場合の最終 JSON（stage2 fail）。"""
+    """生成へ進まない場合の最終 JSON（stage2/stage3 fail）。"""
     return emit({
         "checks": [{
             "id": check_id, "status": "fail", "scope": "stage2",
             "measured": None, "declared": None, "reason": reason,
         }],
-        "stage2": "fail", "overall": "fail", "conformance": "fail",
+        "stage2": "fail", "stage3": "fail",
+        "overall": "fail", "conformance": "fail",
         "conformance_reason": reason,
     }, 1)
 
@@ -133,12 +134,15 @@ def generation_params(spec):
             "centers_mm": h.get("centers_mm", []),
             "diameter_mm": h.get("diameter_mm", {}).get("nominal"),
         })
+    rules = spec.get("manufacturing", {}).get("rules", {}) or {}
     return {
         "length_mm": dim_nominal(spec, "flange_length"),
         "width_mm": dim_nominal(spec, "flange_width"),
         "height_mm": dim_nominal(spec, "height"),
         "thickness_mm": spec["material"]["thickness_mm"]["nominal"],
+        "bend_radius_mm": rules.get("bend_radius_min_mm") or 0,
         "holes": holes,
+        "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }
 
 
@@ -182,7 +186,8 @@ def main(argv=None):
             return emit({
                 "stage1": checker_out.get("stage1"),
                 "checks": checker_out.get("checks", []),
-                "stage2": "fail", "overall": "fail", "conformance": "fail",
+                "stage2": "fail", "stage3": "fail",
+                "overall": "fail", "conformance": "fail",
                 "conformance_reason": "段1チェッカが不合格のため生成へ進まない",
             }, 1)
 
@@ -229,6 +234,9 @@ def main(argv=None):
         worker = HERE / "worker.py"
         if args.measure_step:
             worker_argv = [args.python, str(worker), "measure", "--step", args.measure_step]
+            keepout_box = spec.get("clearance", {}).get("keepout_box_mm")
+            if keepout_box is not None:
+                worker_argv += ["--keepout-box", json.dumps(keepout_box)]
         else:
             request = {"params": generation_params(spec), "outputs": outputs}
             request_path = Path(workdir) / "request.json"

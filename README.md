@@ -1,10 +1,11 @@
 # Sigil Sumitsubo（墨壺）
 
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
-レビューするための CAD ソフトです。段1（仕様チェッカ）と段2
-（生成と読み戻し照合）が完了し、設計仕様の欠落・矛盾の機械検査に加えて、
-板金 L 字ブラケットを仕様から生成し、書き出した STEP を読み戻して
-宣言公差と照合できます。
+レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
+（生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）が完了し、
+設計仕様の欠落・矛盾の機械検査に加えて、板金 L 字ブラケットを仕様から
+生成し、書き出した STEP を読み戻して宣言公差と照合し、keepoutとの
+干渉・最小すきま、製造規則、曲げ半径、DXF展開輪郭まで検査できます。
 墨壺は、糸を張って正確な線を打つ大工道具です。打った線から外れたら通らない、
 という性質をそのまま設計の検査に持ち込みます。
 
@@ -40,7 +41,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 | 段0 | 仕様スキーマと ADR の固定 | **完了** |
 | 段1 | 仕様チェッカ（幾何なし。欠落・矛盾の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
-| 段3 | 干渉・製造条件の検査、DXF 書き出し | 未着手 |
+| 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | 未着手 |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | 未着手 |
 
@@ -48,8 +49,9 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 
 ## 状態
 
-**段2完了。板金 L 字ブラケットの生成と読み戻し照合が使えます。
-段3（干渉・製造条件の本格検査、DXF）は未実装です。**
+**段3完了。板金 L 字ブラケットの生成、読み戻し照合、干渉・製造条件検査、
+DXF展開輪郭の書き出しが使えます。
+段4（forge-attest による出所証明、Atelier 表示）は未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -57,20 +59,24 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 理由付きで弾き、宣言仕様の完全な写し（`spec`）と検査結果
 （合格／不合格／未検証）を機械可読 JSON で出します。
 
-段2は駆動 CLI（`sumitsubo.py`）が、段1チェッカ → 効果境界検査
+段2・段3は駆動 CLI（`sumitsubo.py`）が、段1チェッカ → 効果境界検査
 （書き出しは宣言形式・宣言フォルダのみ、通信なし、製造機への直接送信なし）
 → 幾何ワーカー（`worker.py`、build123d 0.14.0、別プロセス。
-生成〜STEP/STL 書き出し〜STEP 読み戻し測定を1起動に束ねる）→
+生成〜STEP/STL/DXF 書き出し〜読み戻し測定を1起動に束ねる）→
 判定器（`judge.sigil`、Sigil 実装）の順に実行し、項目別 checks
-（測定値・宣言値・理由つき）と `stage2`／`overall`／`conformance` を
-JSON で出します。段2必須集合（外形寸法・穴径・穴位置・板厚・往復検査・
-envelope 上限・宣言された体積/質量上限）が通れば `stage2` は合格です。
-生成モデルは曲げ R を付けない（鋭角とする）ため曲げ半径は未検証と明示し、
-clearance や段3製造規則など未検証が残る間は `overall`／`conformance` は
-未検証として、`stage2` 合格と分けて表示します。対応形状は角原点の
-板金 L 字ブラケットのみで、対応外の仕様は理由付きで弾きます。
-ワーカー形態と境界は [ADR 0003](docs/decisions/0003-stage2-worker-and-boundary.md)
-に記録しています。
+（測定値・宣言値・理由つき）と `stage2`／`stage3`／`overall`／
+`conformance` を JSON で出します。段2必須集合（外形寸法・穴径・穴位置・
+板厚・往復検査・envelope 上限・宣言された体積/質量上限）が通れば
+`stage2` は合格、段3必須集合（宣言された干渉・製造規則・曲げ半径・DXF）が
+通れば `stage3` は合格です。生成モデルは宣言下限の曲げ R を付け、
+keepout箱との交差体積・最小距離、最小穴径・最小フランジ・最小肉厚・
+曲げ半径、DXF展開輪郭を実測で照合します。未宣言の項目は未検証と明示し、
+合格と偽りません。対応形状は角原点の板金 L 字ブラケットのみで、
+対応外の仕様は理由付きで弾きます。ワーカー形態と境界は
+[ADR 0003](docs/decisions/0003-stage2-worker-and-boundary.md)、
+段3の具体形は [ADR 0004](docs/decisions/0004-stage3-interference-manufacturing-dxf.md)
+に記録しています。DXF展開幅は曲げ代の近似式（K=0.5）によるもので、
+近似の妥当性そのものは未検証です。
 
 ## 使い方
 
@@ -83,11 +89,11 @@ Sigil 処理系（`sigil`）と、build123d 入りの Python が必要です。
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-backend.txt
 
-# 段2: 生成と読み戻し照合（最終 JSON が標準出力へ、終了コードは不合格時1・それ以外0）
+# 段2・段3: 生成と読み戻し照合（最終 JSON が標準出力へ、終了コードは不合格時1・それ以外0）
 # sigil は PATH か --sigil / 環境変数 SIGIL、build123d 入り Python は
 # --python / 環境変数 SUMITSUBO_PYTHON で指定する（既定は現在の Python）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python
-# 宣言フォルダ out/ へ mounting_bracket.step / .stl が書き出される
+# 宣言フォルダ out/ へ mounting_bracket.step / .stl / .dxf が書き出される
 
 # 段1チェッカだけを実行する
 sigil build --raw-argv checker.sigil main -o checker
@@ -97,12 +103,14 @@ sigil build --raw-argv checker.sigil main -o checker
 sh test.sh
 # テスト（段2: 生成・再生成・宣言ずれ・壊れたSTEP・効果境界・段1不合格）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage2.py
+# テスト（段3: 干渉・すきま不足・製造規則違反・曲げR・DXF・未宣言系）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage3.py
 ```
 
-段2の出力 JSON には、宣言仕様の写し `spec`、生成ファイル一覧 `files`、
+出力 JSON には、宣言仕様の写し `spec`、生成ファイル一覧 `files`、
 検査一覧 `checks`（id／status／scope／measured／declared／reason）、
-段2必須集合の判定 `stage2`、総合判定 `overall`、成果物適合判定
-`conformance` が入ります。`examples/` には正常な板金ブラケット仕様
+段2・段3必須集合の判定 `stage2`／`stage3`、総合判定 `overall`、
+成果物適合判定 `conformance` が入ります。`examples/` には正常な板金ブラケット仕様
 （角原点）1件、原点が中心で負座標の穴を持つ正常仕様1件と、
 意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
 

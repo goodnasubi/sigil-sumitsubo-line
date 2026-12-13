@@ -23,8 +23,9 @@
 | `envelope` | 必須 | mm（3軸） | 外形が収まる上限の箱 |
 | `dimensions` | 必須 | mm ±公差 の一覧 | 主要寸法（長さ、幅、高さ、曲げ位置等）。各項目に id を付ける |
 | `holes` | 任意 | 一覧 | 穴ごとに、中心位置（座標系基準）、穴径とその公差、位置公差、端部距離の下限 |
-| `clearance.keepout` | 任意 | 領域の参照 | 隣接部品の占有領域。干渉してはならない |
-| `clearance.min_gap` | keepout 指定時は必須 | mm | 最小すきま |
+| `clearance.keepout_ref` | 任意 | 文字列 | 隣接部品の名前（参照名） |
+| `clearance.keepout_box_mm` | 任意 | mm（min/max の3軸） | 隣接部品の占有領域（軸平行の箱）。干渉してはならない。未宣言なら干渉検査は未検証（ADR 0004 決定1） |
+| `clearance.min_gap_mm` | keepout 指定時は必須 | mm | 最小すきま |
 | `manufacturing.process` | 必須 | 列挙 | 工法（sheet_metal／machining／3d_print 等） |
 | `manufacturing.rules` | 任意 | 数値・関係制約の一覧、または版付き規則セット参照 | 最小肉厚、最小穴径、最小フランジ等の数値と、「曲げ半径は板厚以上」のような関係制約。未指定の規則に対応する検査は未検証 |
 | `effects.reads` | 必須 | 一覧 | 読み取り対象（仕様、材料データ等） |
@@ -124,21 +125,25 @@ part mounting_bracket {
       "diameter_mm": { "nominal": 4.5, "tol_plus": 0.1, "tol_minus": 0.1 },
       "position_tol_mm": 0.2, "edge_distance_min_mm": 6 }
   ],
-  "clearance": { "keepout_ref": "adjacent_part", "min_gap_mm": 1.0 },
+  "clearance": { "keepout_ref": "adjacent_part",
+    "keepout_box_mm": { "min_mm": [0, 0, 10], "max_mm": [80, 30, 30] },
+    "min_gap_mm": 1.0 },
   "manufacturing": {
     "process": "sheet_metal",
     "rules": {
       "bend_radius_min_mm": 3.0,
       "bend_radius_min_vs_thickness": ">= material.thickness",
       "hole_diameter_min_mm": 3.0,
-      "flange_min_mm": 10.0
+      "flange_min_mm": 10.0,
+      "wall_min_mm": 2.0
     }
   },
   "effects": {
     "reads": ["spec"],
     "writes": [
       { "format": "step", "dir": "out/" },
-      { "format": "stl", "dir": "out/" }
+      { "format": "stl", "dir": "out/" },
+      { "format": "dxf", "dir": "out/" }
     ],
     "network": "none",
     "machine_send": false
@@ -176,3 +181,14 @@ part mounting_bracket {
   `unverified` とし、その理由を検査結果に明示します。正常な負座標の穴を
   弾くことはしません（例: `examples/center_origin_bracket.json`）。
   実際の配置範囲が宣言される段以降で、この検査は実範囲に対して行います。
+
+段3の検査（ADR 0004）:
+
+- 干渉は `keepout_box_mm` の箱と生成物の交差体積・最小距離で照合します。
+  箱が未宣言なら干渉検査は未検証です。
+- 製造規則は最小穴径・最小フランジ（脚長の小さい方）・最小肉厚
+  （`wall_min_mm`）・曲げ半径を、読み戻し測定値で照合します。
+  規則が未宣言の項目は未検証です。
+- DXF展開輪郭の展開幅は曲げ代の近似式（K=0.5）で求めます。
+  近似の妥当性そのものは未検証であり、検査は宣言と近似式どおりに
+  書き出され読み戻せることまでを確かめます。
