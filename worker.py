@@ -957,9 +957,6 @@ def constraint_measure(constraint, shapes, transforms):
 
 def basic_measure(shape):
     bb_min, bb_max = shape_aabb(shape)
-    named_features = _named_features(
-        part_type, plane_faces, holes, hole_groups or [])
-
     is_valid = shape.is_valid
     if callable(is_valid):
         is_valid = is_valid()
