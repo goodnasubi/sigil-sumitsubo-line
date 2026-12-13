@@ -452,11 +452,18 @@ def verify_contents(manifest, spec, result, artifacts_dir):
                         "検査結果の spec が仕様と一致する" if ok
                         else "検査結果の spec が仕様と一致しない"))
 
-    recorded = {(as_dict(f).get("format"),
+    # 文字列でない format/name（配列・オブジェクト等）は集合に入れられない
+    # （unhashable で TypeError）ため None に寄せる。構造の壊れ自体は
+    # manifest_structure チェックで報告済み。
+    def str_or_none(value):
+        return value if isinstance(value, str) else None
+
+    recorded = {(str_or_none(as_dict(f).get("format")),
                  Path(as_dict(f).get("path")).name
                  if isinstance(as_dict(f).get("path"), str) else None)
                 for f in as_list(result.get("files"))}
-    listed = {(as_dict(a).get("format"), as_dict(a).get("name"))
+    listed = {(str_or_none(as_dict(a).get("format")),
+               str_or_none(as_dict(a).get("name")))
               for a in as_list(manifest.get("artifacts"))}
     ok = recorded == listed
     checks.append(check("artifact_list", "pass" if ok else "fail",

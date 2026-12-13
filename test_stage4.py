@@ -393,6 +393,10 @@ def main():
             ("artifact_entry_null", lambda m: m.update(artifacts=[None])),
             ("artifact_name_number",
              lambda m: m["artifacts"][0].update(name=42)),
+            ("artifact_name_array",
+             lambda m: m["artifacts"][0].update(name=["x"])),
+            ("artifact_format_object",
+             lambda m: m["artifacts"][0].update(format={"x": 1})),
             ("schema_wrong", lambda m: m.update(schema="other")),
         ]
         for name, mutate in broken_variants:
