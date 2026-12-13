@@ -805,6 +805,10 @@ _GEOM_KIND_TO_OCCT = {
     "perpendicularity": "Perpendicularity",
     "position": "Position",
     "coaxiality": "Coaxiality",
+    # 段6f: 形状公差3種（データム不要。付着先は円筒形状）
+    "straightness": "Straightness",
+    "circularity": "CircularityOrRoundness",
+    "cylindricity": "Cylindricity",
 }
 _GEOM_OCCT_TO_KIND = {v: k for k, v in _GEOM_KIND_TO_OCCT.items()}
 

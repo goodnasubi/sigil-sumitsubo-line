@@ -1,0 +1,178 @@
+{
+  "name": "stepped_shaft_form",
+  "part_type": "stepped_shaft",
+  "version": "0.1.0",
+  "units": {
+    "length": "mm",
+    "mass": "g",
+    "density": "g/cm3",
+    "volume": "cm3"
+  },
+  "coordinate_system": {
+    "origin": "shaft_bbox_corner",
+    "origin_convention": "corner",
+    "axes": {
+      "x": "length",
+      "y": "width",
+      "z": "height"
+    }
+  },
+  "material": {
+    "name": "aluminum_5052",
+    "density_g_cm3": 2.68
+  },
+  "mass_max_g": 150,
+  "volume_max_cm3": 40,
+  "envelope_mm": {
+    "x_max": 30,
+    "y_max": 30,
+    "z_max": 70
+  },
+  "dimensions": [
+    {
+      "id": "overall_length",
+      "nominal_mm": 70,
+      "tol_plus_mm": 0.2,
+      "tol_minus_mm": 0.2
+    }
+  ],
+  "steps": [
+    {
+      "id": "step1",
+      "diameter_mm": {
+        "nominal": 20,
+        "fit": "g6",
+        "upper_deviation_mm": -0.007,
+        "lower_deviation_mm": -0.02
+      },
+      "length_mm": {
+        "nominal": 25,
+        "tol_plus": 0.1,
+        "tol_minus": 0.1
+      }
+    },
+    {
+      "id": "step2",
+      "diameter_mm": {
+        "nominal": 30,
+        "fit": "h6",
+        "upper_deviation_mm": 0.0,
+        "lower_deviation_mm": -0.013
+      },
+      "length_mm": {
+        "nominal": 15,
+        "tol_plus": 0.1,
+        "tol_minus": 0.1
+      }
+    },
+    {
+      "id": "step3",
+      "diameter_mm": {
+        "nominal": 20,
+        "fit": "g6",
+        "upper_deviation_mm": -0.007,
+        "lower_deviation_mm": -0.02
+      },
+      "length_mm": {
+        "nominal": 30,
+        "tol_plus": 0.1,
+        "tol_minus": 0.1
+      }
+    }
+  ],
+  "clearance": {
+    "keepout_ref": "adjacent_part",
+    "keepout_box_mm": {
+      "min_mm": [
+        0,
+        0,
+        80
+      ],
+      "max_mm": [
+        30,
+        30,
+        90
+      ]
+    },
+    "min_gap_mm": 1.0
+  },
+  "manufacturing": {
+    "process": "machining",
+    "rules": {
+      "wall_min_mm": 5.0
+    }
+  },
+  "effects": {
+    "reads": [
+      "spec"
+    ],
+    "writes": [
+      {
+        "format": "step",
+        "dir": "out/"
+      },
+      {
+        "format": "stl",
+        "dir": "out/"
+      }
+    ],
+    "network": "none",
+    "machine_send": false
+  },
+  "datums": [
+    {
+      "id": "A",
+      "feature": "shaft:step2"
+    }
+  ],
+  "geometric_tolerances": [
+    {
+      "id": "step1_coaxiality",
+      "kind": "coaxiality",
+      "feature": "shaft:step1",
+      "value_mm": 0.05,
+      "zone": "diameter",
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "step3_coaxiality",
+      "kind": "coaxiality",
+      "feature": "shaft:step3",
+      "value_mm": 0.05,
+      "zone": "diameter",
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "end_perpendicularity",
+      "kind": "perpendicularity",
+      "feature": "shaft.face0",
+      "value_mm": 0.05,
+      "datums": [
+        "A"
+      ]
+    },
+    {
+      "id": "step2_straightness",
+      "kind": "straightness",
+      "feature": "shaft:step2",
+      "value_mm": 0.02
+    },
+    {
+      "id": "step1_circularity",
+      "kind": "circularity",
+      "feature": "shaft:step1",
+      "value_mm": 0.01
+    },
+    {
+      "id": "step2_cylindricity",
+      "kind": "cylindricity",
+      "feature": "shaft:step2",
+      "value_mm": 0.015
+    }
+  ],
+  "pmi": {}
+}
