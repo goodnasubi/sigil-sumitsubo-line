@@ -309,15 +309,31 @@ def check(cid, status, reason, expected=None, actual=None):
             "expected": expected, "actual": actual}
 
 
+def unverified_signature(reason):
+    c = check("signature", "unverified", "forge-attest が検証を実行できなかった: " + reason)
+    signature = {"status": "unverified", "result": None, "action": None, "key_id": None,
+                 "verified_at": None, "forge_attest_exit": None, "forge_attest_report": None}
+    return c, signature
+
+
 def verify_signature(args):
-    argv = [forge_binary(args.forge_attest), "verify",
+    # forge-attest の解決・起動に失敗しても「検証できなかった」（unverified）として
+    # 通常の結果出力に流す。結果 JSON を出さずに終わると、表示側が状態を取れない。
+    try:
+        binary = forge_binary(args.forge_attest)
+    except InputError as e:
+        return unverified_signature(str(e))
+    argv = [binary, "verify",
             "--artifact", args.manifest, "--attest", args.attest,
             "--trust-bundle", args.trust_bundle, "--revocations", args.revocations,
             "--lock", args.lock, "--allowlist", args.allowlist]
     if args.policy:
         argv += ["--policy", args.policy]
     argv += time_flags(args)
-    proc = subprocess.run(argv, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as e:
+        return unverified_signature(f"forge-attest を起動できなかった（{binary}）: {e}")
     report = None
     if proc.stdout.strip():
         try:

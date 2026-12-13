@@ -365,6 +365,24 @@ def main():
               proc.returncode == 2 and out.get("verified") == "unverified"
               and checks_by_id(out).get("signature", {}).get("status") == "unverified", str(out))
 
+        # (10b) forge-attest の実行ファイルが無い・起動できない → unverified の結果 JSON（終了2）。
+        d = case("no_forge_binary")
+        proc = run([sys.executable, str(HERE / "attest.py"), *fx.verify_args(d),
+                    "--forge-attest", str(d / "no-such-forge-attest")], d)
+        out = verify_out(proc)
+        check("forge-attest を起動できない: 終了2・結果 JSON は unverified",
+              proc.returncode == 2 and out.get("verified") == "unverified"
+              and checks_by_id(out).get("signature", {}).get("status") == "unverified"
+              and out.get("signature", {}).get("forge_attest_exit") is None, str(out))
+        env = {k: v for k, v in os.environ.items() if k != "FORGE_ATTEST"}
+        env["PATH"] = str(d / "empty-path")
+        proc = subprocess.run([sys.executable, str(HERE / "attest.py"), *fx.verify_args(d)],
+                              cwd=d, capture_output=True, text=True, env=env)
+        out = verify_out(proc)
+        check("forge-attest が見つからない: 終了2・結果 JSON は unverified",
+              proc.returncode == 2 and out.get("verified") == "unverified"
+              and checks_by_id(out).get("signature", {}).get("status") == "unverified", str(out))
+
         # (11) --artifacts-dir で生成物の場所を変えられる。
         d = case("moved")
         shutil.move(str(d / "out"), str(d / "elsewhere"))
