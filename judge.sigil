@@ -1090,8 +1090,13 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     // 期待展開幅は worker と同じ近似式（K=0.5）で宣言から計算する。
     let t_nom = num_field(&sn, thickness_decl, "nominal");
     let mut r_nom = 0.0;
-    if bend_idx >= 0 && bend_status != "fail" {
-      r_nom = get_num(&sn, bend_idx);
+    if bend_status != "fail" {
+      if bend_idx >= 0 {
+        r_nom = get_num(&sn, bend_idx);
+      }
+      if bend_vs_idx >= 0 && t_nom > r_nom {
+        r_nom = t_nom;
+      }
     }
     let mut expected_flat = dim_w.nominal + dim_h.nominal - t_nom;
     if r_nom > 0.0 {
@@ -1114,7 +1119,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     let mut dxi = 0;
     while dxi < dx.len() {
       let tol = float_at(&d_postol, dxi) + 0.001;
-      let mut found_c = false;
+      // 未使用の円から最も近い1つだけを選ぶ（複数消費しない）。
+      let mut best_c = -1;
+      let mut best_d2 = tol * tol;
       let mut cj2 = 0;
       while cj2 < circles.len() {
         if !bool_at(&used_c, cj2) {
@@ -1122,21 +1129,24 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           let center = field_idx(&mn, circ, "center_mm");
           let ex = arr_num(&mn, center, 0) - float_at(&dx, dxi);
           let ey = arr_num(&mn, center, 1) - float_at(&dy, dxi);
-          if ex * ex + ey * ey <= tol * tol && within_tol(num_field(&mn, circ, "diameter_mm"), float_at(&d_nom, dxi), float_at(&d_plus, dxi), float_at(&d_minus, dxi)) {
-            found_c = true;
-            let mut next_used_c = empty_bools();
-            let mut uj2 = 0;
-            while uj2 < used_c.len() {
-              next_used_c.push(bool_at(&used_c, uj2) || uj2 == cj2);
-              uj2 = uj2 + 1;
-            }
-            used_c = next_used_c;
+          let d2 = ex * ex + ey * ey;
+          if d2 <= best_d2 && within_tol(num_field(&mn, circ, "diameter_mm"), float_at(&d_nom, dxi), float_at(&d_plus, dxi), float_at(&d_minus, dxi)) {
+            best_c = cj2;
+            best_d2 = d2;
           }
         }
         cj2 = cj2 + 1;
       }
-      if !found_c {
+      if best_c < 0 {
         dxf_ok = false;
+      } else {
+        let mut next_used_c = empty_bools();
+        let mut uj2 = 0;
+        while uj2 < used_c.len() {
+          next_used_c.push(bool_at(&used_c, uj2) || uj2 == best_c);
+          uj2 = uj2 + 1;
+        }
+        used_c = next_used_c;
       }
       dxi = dxi + 1;
     }

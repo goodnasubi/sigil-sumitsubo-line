@@ -135,12 +135,17 @@ def generation_params(spec):
             "diameter_mm": h.get("diameter_mm", {}).get("nominal"),
         })
     rules = spec.get("manufacturing", {}).get("rules", {}) or {}
+    # 生成半径は宣言下限の最大値。関係制約だけの宣言でも板厚分を付ける。
+    bend_radius = rules.get("bend_radius_min_mm") or 0
+    if rules.get("bend_radius_min_vs_thickness"):
+        bend_radius = max(bend_radius,
+                          spec["material"]["thickness_mm"]["nominal"])
     return {
         "length_mm": dim_nominal(spec, "flange_length"),
         "width_mm": dim_nominal(spec, "flange_width"),
         "height_mm": dim_nominal(spec, "height"),
         "thickness_mm": spec["material"]["thickness_mm"]["nominal"],
-        "bend_radius_mm": rules.get("bend_radius_min_mm") or 0,
+        "bend_radius_mm": bend_radius,
         "holes": holes,
         "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }

@@ -214,6 +214,34 @@ def main():
               and not (d / "out").exists(),
               f"code={code} stage1={out.get('stage1')}")
 
+        # (j) 関係制約だけの曲げ宣言でも板厚分のRで生成し合格する。
+        spec_j = copy.deepcopy(base)
+        del spec_j["manufacturing"]["rules"]["bend_radius_min_mm"]
+        d = case_dir("j-bend-vs-only")
+        code, out = run_driver(spec_j, d, checker, judge)
+        cs = checks_by_id(out)
+        check("j: 関係制約のみで stage3 pass・R=板厚",
+              code == 0 and out.get("stage3") == "pass"
+              and cs.get("bend_radius", {}).get("measured") == 3.0
+              and cs.get("dxf_flat_pattern", {}).get("status") == "pass",
+              f"code={code} stage3={out.get('stage3')} {cs.get('bend_radius')}")
+
+        # (k) 位置公差が重なる近接穴でもDXFの円を1対1で対応付ける。
+        spec_k = copy.deepcopy(base)
+        spec_k["holes"] = [{
+            "id": "close_holes",
+            "centers_mm": [[20, 15], [25, 15]],
+            "diameter_mm": {"nominal": 4.5, "tol_plus": 0.1, "tol_minus": 0.1},
+            "position_tol_mm": 6, "edge_distance_min_mm": 6,
+        }]
+        d = case_dir("k-close-holes")
+        code, out = run_driver(spec_k, d, checker, judge)
+        cs = checks_by_id(out)
+        check("k: 近接穴でも dxf_flat_pattern pass",
+              code == 0
+              and cs.get("dxf_flat_pattern", {}).get("status") == "pass",
+              f"code={code} {cs.get('dxf_flat_pattern')}")
+
     if failures:
         print(f"失敗: {len(failures)} 件 {failures}")
         return 1
