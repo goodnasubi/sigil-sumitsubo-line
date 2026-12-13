@@ -930,7 +930,23 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     let inter_vol = num_field(&mn, keepout_meas, "intersection_volume_mm3");
     let min_dist = num_field(&mn, keepout_meas, "min_distance_mm");
     let min_gap = num_field(&sn, clearance, "min_gap_mm");
-    if inter_vol > 0.000001 {
+    // 測定に使った箱が判定仕様の宣言箱と一致するか照合する
+    // （--judge-spec で箱だけ変えた測定値の流用を合格にしない）。
+    let meas_box = field_idx(&mn, keepout_meas, "box_mm");
+    let mut box_match = node_kind(&mn, meas_box) == 6;
+    let mut axi = 0;
+    while axi < 3 {
+      if fabs(arr_num(&mn, field_idx(&mn, meas_box, "min_mm"), axi) - arr_num(&sn, field_idx(&sn, keepout_box_decl, "min_mm"), axi)) > eps() {
+        box_match = false;
+      }
+      if fabs(arr_num(&mn, field_idx(&mn, meas_box, "max_mm"), axi) - arr_num(&sn, field_idx(&sn, keepout_box_decl, "max_mm"), axi)) > eps() {
+        box_match = false;
+      }
+      axi = axi + 1;
+    }
+    if !box_match {
+      add_jcheck(&mut checks, "interference", "fail", "stage3", "干渉測定に使ったkeepout箱が判定仕様の宣言箱と一致しない", clear_measured, clear_declared);
+    } else if inter_vol > 0.000001 {
       add_jcheck(&mut checks, "interference", "fail", "stage3", "生成物がkeepout箱と干渉している（交差体積が正）", clear_measured, clear_declared);
     } else if min_dist < min_gap - eps() {
       add_jcheck(&mut checks, "interference", "fail", "stage3", "keepout箱との最小距離が宣言した最小すきま未満である", clear_measured, clear_declared);

@@ -242,6 +242,21 @@ def main():
               and cs.get("dxf_flat_pattern", {}).get("status") == "pass",
               f"code={code} {cs.get('dxf_flat_pattern')}")
 
+        # (l) 判定仕様だけkeepout箱を変えても、元の測定値で合格しない。
+        spec_l = copy.deepcopy(base)
+        spec_l["clearance"]["keepout_box_mm"] = {
+            "min_mm": [0, 0, 0], "max_mm": [80, 40, 30]}
+        d = case_dir("l-judge-box-mismatch")
+        judge_spec = d / "judge_spec.json"
+        judge_spec.write_text(json.dumps(spec_l), encoding="utf-8")
+        code, out = run_driver(base, d, checker, judge,
+                               extra=("--judge-spec", str(judge_spec)))
+        cs = checks_by_id(out)
+        check("l: 判定仕様の箱不一致で interference fail",
+              code == 1 and out.get("stage3") == "fail"
+              and cs.get("interference", {}).get("status") == "fail",
+              f"code={code} {cs.get('interference')}")
+
     if failures:
         print(f"失敗: {len(failures)} 件 {failures}")
         return 1
