@@ -7,7 +7,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
 段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復、
-段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）、段6h で線・面の輪郭度を実装しました。設計仕様の
+段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）、段6h で線・面の輪郭度、段6i でGateの試験列挙の完全化を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -190,6 +190,12 @@ AP242 PMI宣言時は書き出しと読み戻し照合。正常例は
 [examples/round_flange_orientation_runout.json](examples/round_flange_orientation_runout.json)、
 [仕様](docs/spec-schema.md#段6g-幾何公差の種類拡張2)。
 
+段6i では、CIのGateが段6hの試験を実行していなかった列挙漏れを直し、`test_*.py` の実ファイルと
+Gate（`.github/workflows/gate.yml`）の列挙が一致することを毎回照合します（`check_gate_tests.py`。
+列挙漏れ・残骸・重複があればGateが失敗します。照合自体の試験は `test_gate_enumeration.py`）。
+また輪郭度の付着先が型の名前つき形状要素（平面か円筒面）に限られることを、段1と判定の両方で試験しています。
+照合が見るのは「試験が実行されること」までで、試験の中身の十分さは保証しません。
+
 段6h では[線・面の輪郭度](docs/spec-schema.md#段6h-輪郭度と理論寸法)を追加しました。
 [フランジの例](examples/round_flange_profile.json)では、外周の線の輪郭度と上面の面の輪郭度に
 それぞれ付着先と同じ名前を `theoretical_feature` で指定し、その公称形状を理論形状とします。
@@ -370,6 +376,9 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6f.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6g.py
 # 段6h の線・面の輪郭度、理論形状の参照と AP242 照合
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6h.py
+# 段6i: Gateの試験列挙の照合（実ファイルとgate.ymlの一致）とその試験
+python3 check_gate_tests.py
+python3 test_gate_enumeration.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python
