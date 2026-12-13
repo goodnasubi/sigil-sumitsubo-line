@@ -1,5 +1,6 @@
 {
   "name": "center_origin_bracket",
+  "part_type": "l_bracket",
   "version": "0.1.0",
   "units": {
     "length": "mm",

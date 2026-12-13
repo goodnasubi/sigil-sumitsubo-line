@@ -43,6 +43,7 @@ pub struct WriteDecl {
 }
 
 pub struct Summary {
+  part_type: String,
   name: String,
   version: String,
   material_name: String,
@@ -581,6 +582,7 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   } else {
     spec_i = b_null(&mut b);
   }
+  let part_type_i = b_str(&mut b, s.part_type.clone());
   let name_i = b_str(&mut b, s.name.clone());
   let version_i = b_str(&mut b, s.version.clone());
   // material
@@ -738,6 +740,7 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   let conf_reason_i = b_str(&mut b, conformance_reason);
   let mut root_fields = empty_fields();
   root_fields.push(JsonField.new("spec", spec_i));
+  root_fields.push(JsonField.new("part_type", part_type_i));
   root_fields.push(JsonField.new("name", name_i));
   root_fields.push(JsonField.new("version", version_i));
   root_fields.push(JsonField.new("material", material_i));
@@ -774,7 +777,7 @@ fn empty_summary() -> Summary
   ensures none
   effects none
 {
-  return Summary { name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_root: -1, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
+  return Summary { part_type: "", name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_root: -1, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
 }
 
 fn simple_output(id: String, reason: String) -> Output
@@ -968,6 +971,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // 未知のトップレベル項目
   let mut top_allowed = empty_strings();
+  top_allowed.push("part_type");
   top_allowed.push("name");
   top_allowed.push("version");
   top_allowed.push("units");
@@ -985,6 +989,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // 必須項目の存在
   let mut required_keys = empty_strings();
+  required_keys.push("part_type");
   required_keys.push("name");
   required_keys.push("version");
   required_keys.push("units");
@@ -1014,6 +1019,20 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   }
   if field_idx(&nodes, root, "version") >= 0 && summary.version == "" {
     required_problems.push("version が空");
+  }
+
+  // 部品型（段5a、ADR 0006 決定1）。part_type は明示必須で、未指定を
+  // L字ブラケットと推測しない（未決定事項2の決定。typesafe-ai 判定）。
+  // 型ごとの表: 許される工法と必須寸法 id 集合をここで持つ。
+  //   l_bracket: sheet_metal、flange_length/flange_width/height
+  //   flat_panel: sheet_metal（曲げなし）、length/width（板厚は material）
+  let mut part_type_problems = empty_strings();
+  summary.part_type = expect_string(&nodes, root, "part_type", "仕様", &mut type_problems);
+  let part_type_known = summary.part_type == "l_bracket" || summary.part_type == "flat_panel";
+  if summary.part_type == "" {
+    part_type_problems.push("part_type が無いか空（明示必須。l_bracket / flat_panel のいずれかを宣言する）");
+  } else if !part_type_known {
+    part_type_problems.push(cat("part_type が未知の部品型: ", cat(summary.part_type.clone(), "（対応は l_bracket / flat_panel）")));
   }
 
   // units
@@ -1250,6 +1269,34 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
         }
         i = i + 1;
       }
+    }
+  }
+
+  // 型と工法の一致、型の必須寸法 id（段5aの型別表）。
+  if part_type_known {
+    if process_name != "" && process_name != "sheet_metal" {
+      part_type_problems.push(cat3("part_type ", summary.part_type.clone(), cat(" と manufacturing.process が不一致: ", cat(process_name.clone(), "（この型の工法は sheet_metal）"))));
+    }
+    let mut required_dim_ids = empty_strings();
+    if summary.part_type == "l_bracket" {
+      required_dim_ids.push("flange_length");
+      required_dim_ids.push("flange_width");
+      required_dim_ids.push("height");
+    } else {
+      required_dim_ids.push("length");
+      required_dim_ids.push("width");
+    }
+    let mut rdi = 0;
+    while rdi < required_dim_ids.len() {
+      match required_dim_ids.get(rdi) {
+        Some(req_id) => {
+          if !contains_str(&dim_ids, req_id.clone()) {
+            part_type_problems.push(cat3("part_type ", summary.part_type.clone(), cat(" の必須寸法idが無い: ", req_id.clone())));
+          }
+        }
+        None => {}
+      }
+      rdi = rdi + 1;
     }
   }
 
@@ -1533,6 +1580,19 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     }
   }
 
+  // flat_panel は曲げなしのため、曲げ・フランジ規則の宣言は型と矛盾する。
+  if summary.part_type == "flat_panel" && mfg_idx >= 0 && node_kind(&nodes, mfg_idx) == 6 {
+    let rules_idx2 = field_idx(&nodes, mfg_idx, "rules");
+    if rules_idx2 >= 0 && node_kind(&nodes, rules_idx2) == 6 {
+      if field_idx(&nodes, rules_idx2, "bend_radius_min_mm") >= 0 || field_idx(&nodes, rules_idx2, "bend_radius_min_vs_thickness") >= 0 {
+        part_type_problems.push("part_type flat_panel（曲げなし）に曲げ半径規則が宣言されている");
+      }
+      if field_idx(&nodes, rules_idx2, "flange_min_mm") >= 0 {
+        part_type_problems.push("part_type flat_panel に flange_min_mm（L字ブラケットの脚長規則）が宣言されている");
+      }
+    }
+  }
+
   // effects
   let mut effect_problems = empty_strings();
   let effects_idx = field_idx(&nodes, root, "effects");
@@ -1692,6 +1752,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
 
   // --- 検査結果の確定 ---
   finish_check(&mut checks, "required_fields", "stage1", &required_problems, "必須項目がそろっている");
+  finish_check(&mut checks, "part_type", "stage1", &part_type_problems, "部品型と工法・必須寸法idが一致している");
   finish_check(&mut checks, "unknown_fields", "stage1", &unknown_problems, "未知の項目は無い");
   finish_check(&mut checks, "types", "stage1", &type_problems, "型が仕様どおり");
   if units_idx < 0 {

@@ -26,6 +26,14 @@ echo "$out" | grep -q '"volume_max_cm3":20'
 echo "$out" | grep -q '"clearance":{"keepout_ref":"adjacent_part","keepout_box_mm":{"min_mm":\[0,0,10\],"max_mm":\[80,30,30\]},"min_gap_mm":1.0}'
 echo "$out" | grep -q '"manufacturing":{"process":"sheet_metal","rules":{"bend_radius_min_mm":3.0,"bend_radius_min_vs_thickness":">= material.thickness","hole_diameter_min_mm":3.0,"flange_min_mm":10.0,"wall_min_mm":2.0}}'
 echo "ok: mounting_bracket"
+echo "$out" | grep -q '"part_type":"l_bracket"'
+
+# flat_panel 正常系（段5a）: stage1 pass、part_type が写る
+out=$("$checker" examples/cover_plate.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"part_type":"flat_panel"'
+echo "$out" | grep -q '"id":"part_type","status":"pass"'
+echo "ok: cover_plate (flat_panel)"
 
 # 原点が中心の正常系: 負座標の穴を弾かず、範囲・端距離検査は unverified 表示
 out=$("$checker" examples/center_origin_bracket.json)
@@ -97,6 +105,12 @@ expect_fail invalid_hole_edge_distance.json holes
 expect_fail invalid_hole_crossing_edge.json holes
 expect_fail invalid_origin_convention.json required_fields
 expect_fail invalid_vs_thickness_no_thickness.json manufacturing_rules
+# 段5a: part_type 未指定・未知型・工法不一致・必須寸法id欠落・曲げ規則宣言
+expect_fail invalid_part_type_missing.json part_type
+expect_fail invalid_part_type_unknown.json part_type
+expect_fail invalid_part_type_process.json part_type
+expect_fail invalid_flat_panel_missing_width.json part_type
+expect_fail invalid_flat_panel_bend_rule.json part_type
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write pdf
 expect_fail mounting_bracket.json required_effects --require-read material_data

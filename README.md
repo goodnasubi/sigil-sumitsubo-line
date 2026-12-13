@@ -3,8 +3,11 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、設計仕様の欠落・矛盾の機械検査に
-加えて、板金 L 字ブラケットを仕様から生成し、書き出した STEP を読み戻して
+（出所証明とレビュー画面）が完了し、段5小段5a（部品型判別子
+`part_type` と平板パネル `flat_panel`）まで進んでいます。設計仕様の
+欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
+平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
+生成し、書き出した STEP を読み戻して
 宣言公差と照合し、keepoutとの干渉・最小すきま、製造規則、曲げ半径、
 DXF展開輪郭まで検査し、その仕様・検査結果・生成物を束ねたマニフェストに
 forge-attest で署名・検証できます。
@@ -45,21 +48,25 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | 未着手 |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a完了、5b〜5f未実装）** |
 
-各段の完了条件の要約は ADR 0001 の決定 8 にあります。
+各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
+[ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了。板金 L 字ブラケットの生成、読み戻し照合、干渉・製造条件検査、
-DXF展開輪郭の書き出しに加えて、出所証明（マニフェストの作成と
+**段4完了、段5進行中（5a完了、5b〜5f未実装）。部品型判別子
+`part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
+板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
+DXF輪郭の書き出しに加えて、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
-段5（部品ライブラリ、アセンブリと部品間干渉検査、STEP AP242 の PMI）は
-未実装です。**
+段5の残り（材料カタログ、アセンブリと部品間干渉検査、幾何公差、
+STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
+`part_type` 未指定／未知型・型と工法の不一致・型の必須寸法id欠落・
 材料未指定・効果未宣言・公差矛盾・単位混在・製造規則の関係制約違反などを
 理由付きで弾き、宣言仕様の完全な写し（`spec`）と検査結果
 （合格／不合格／未検証）を機械可読 JSON で出します。
@@ -76,8 +83,11 @@ Atelier の検品室で表示できます。
 通れば `stage3` は合格です。生成モデルは宣言下限の曲げ R を付け、
 keepout箱との交差体積・最小距離、最小穴径・最小フランジ・最小肉厚・
 曲げ半径、DXF展開輪郭を実測で照合します。未宣言の項目は未検証と明示し、
-合格と偽りません。対応形状は角原点の板金 L 字ブラケットのみで、
-対応外の仕様は理由付きで弾きます。ワーカー形態と境界は
+合格と偽りません。対応形状は角原点の板金 L 字ブラケット（`l_bracket`）と
+平板パネル（`flat_panel`、必須寸法idは `length`／`width`、板厚は
+`material.thickness_mm`、DXF輪郭は曲げなしで外形そのまま）で、
+対応外の仕様は理由付きで弾きます。穴の端距離は読み戻し外形に対しても
+照合します（`hole_edge_distance`）。ワーカー形態と境界は
 [ADR 0003](docs/decisions/0003-stage2-worker-and-boundary.md)、
 段3の具体形は [ADR 0004](docs/decisions/0004-stage3-interference-manufacturing-dxf.md)
 に記録しています。DXF展開幅は曲げ代の近似式（K=0.5）によるもので、
@@ -99,11 +109,12 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 
 ### まだできないこと
 
-- 段5の部品ライブラリ、複数部品のアセンブリと部品間干渉検査、
-  STEP AP242 の PMI 書き出し。実装はありません（設計調査の
-  [ADR 0006 草案](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
-  [調査メモ](docs/stage5-research.md)があるだけです）。
-- 板金 L 字ブラケット以外の形状。`manufacturing.process` が `sheet_metal`
+- 段5の残り（5b〜5f）: 材料カタログとK係数表、複数部品のアセンブリと
+  部品間干渉検査、幾何公差、STEP AP242 の PMI 書き出し、
+  `round_flange`／`stepped_shaft`。実装はありません（
+  [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
+  [調査メモ](docs/stage5-research.md)があります）。
+- `l_bracket`／`flat_panel` 以外の形状。`manufacturing.process` が `sheet_metal`
   でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
   座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
   弾きます。
@@ -141,6 +152,10 @@ sh test.sh
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage2.py
 # テスト（段3: 干渉・すきま不足・製造規則違反・曲げR・DXF・未宣言系）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage3.py
+# テスト（段5a: flat_panel正常系・壊した仕様・part_type段1検査・効果境界）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5a.py
+# flat_panel の正常仕様
+python3 sumitsubo.py examples/cover_plate.json --python .venv/bin/python
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -168,8 +183,11 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
 検査一覧 `checks`（id／status／scope／measured／declared／reason）、
 段2・段3必須集合の判定 `stage2`／`stage3`、総合判定 `overall`、
 成果物適合判定 `conformance` が入ります。`examples/` には正常な板金ブラケット仕様
-（角原点）1件、原点が中心で負座標の穴を持つ正常仕様1件と、
+（`mounting_bracket.json`、角原点）、正常な平板パネル仕様
+（`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、
 意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
+既存仕様には `part_type: "l_bracket"` を明記しました（未指定は段1で
+理由付き不合格です。ADR 0006 未決定事項2の決定）。
 
 ## Sigil 一族での位置づけ
 

@@ -12,6 +12,7 @@
 
 | 項目 | 必須／任意 | 単位・型 | 内容 |
 |---|---|---|---|
+| `part_type` | 必須 | 列挙 | 部品型判別子（段5a、ADR 0006 決定1）。`l_bracket`（板金L字ブラケット）／`flat_panel`（平板パネル、曲げなし）。明示必須で、未指定を推測で補わない。未知型・型と工法の不一致・型の必須寸法id欠落は段1で理由付きで弾く |
 | `name` | 必須 | 文字列 | 部品名 |
 | `version` | 必須 | 文字列 | 仕様の版。仕様を変えたら版も変える |
 | `coordinate_system` | 必須 | 文字列＋軸の定義 | 原点・基準面・軸方向。寸法と穴位置はすべてこの座標系で表す。原点の置き方は任意項目 `origin_convention`（`corner`／`center`／`other`）で明示できる（§4） |
@@ -99,6 +100,7 @@ part mounting_bracket {
 ```json
 {
   "name": "mounting_bracket",
+  "part_type": "l_bracket",
   "version": "0.1.0",
   "units": { "length": "mm", "mass": "g", "density": "g/cm3", "volume": "cm3" },
   "coordinate_system": {
@@ -192,3 +194,23 @@ part mounting_bracket {
 - DXF展開輪郭の展開幅は曲げ代の近似式（K=0.5）で求めます。
   近似の妥当性そのものは未検証であり、検査は宣言と近似式どおりに
   書き出され読み戻せることまでを確かめます。
+
+段5aの部品型（ADR 0006 決定1・決定8の5a行）:
+
+- 共通項目は `part_type`、`name`、`version`、`units`、`coordinate_system`、
+  `material`、`envelope_mm`、`mass_max_g`、`volume_max_cm3`、`clearance`、
+  `manufacturing`、`effects`、`holes`（任意）です。寸法は従来どおり
+  `dimensions` 配列に `id` で持ちます。
+- 型別項目は必須寸法id集合と許される工法・規則です。
+  `l_bracket` は `sheet_metal` で必須id `flange_length`／`flange_width`／
+  `height`。`flat_panel`（筐体パネル・取付板）は `sheet_metal`・曲げなしで
+  必須id `length`／`width`、板厚は `material.thickness_mm` が z 方向の
+  外形です。`flat_panel` へ曲げ半径規則や `flange_min_mm` を宣言すると
+  型矛盾として段1で弾きます。
+- `part_type` は明示必須です（ADR 0006 未決定事項2の決定、2026-12-13）。
+  既存の L字ブラケット仕様には `part_type: "l_bracket"` を明記します。
+  未指定の仕様は段1で理由付き不合格になります。
+- `flat_panel` の正常例は `examples/cover_plate.json` です。生成・
+  STEP/STL（DXFも宣言時）書き出し・読み戻し測定・判定で、外形・穴径／位置・
+  板厚・端距離（読み戻し外形の端まで）・DXF輪郭（曲げなしのため
+  `length` × `width` そのまま、曲げ線なし）を照合します。

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sumitsubo 段2・段3 駆動 CLI（薄い駆動部）。
 
-仕様 JSON から板金 L 字ブラケットを生成し、STEP/STL/DXF を宣言フォルダへ
+仕様 JSON（part_type: l_bracket / flat_panel）から板金部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
 照合した最終 JSON を標準出力へ出す。終了コードは不合格時1、それ以外0
 （stage2/stage3 pass かつ overall/conformance が unverified の場合は0）。
@@ -103,27 +103,37 @@ def dim_nominal(spec, dim_id):
     return None
 
 
+PART_TYPES = {
+    "l_bracket": ("flange_length", "flange_width", "height"),
+    "flat_panel": ("length", "width"),
+}
+
+
 def supported_shape_problems(spec):
-    """段2対応形状（板金L字ブラケット、角原点）かどうかを確かめる。"""
+    """対応形状（板金 l_bracket / flat_panel、角原点）かどうかを確かめる。"""
     problems = []
+    part_type = spec.get("part_type")
+    if part_type not in PART_TYPES:
+        problems.append(f"part_type が未指定か未知の部品型: {part_type!r}"
+                        "（明示必須。l_bracket / flat_panel）")
     if spec.get("manufacturing", {}).get("process") != "sheet_metal":
-        problems.append("manufacturing.process が sheet_metal でない（段2対応外）")
+        problems.append("manufacturing.process が sheet_metal でない（対応外）")
     coord = spec.get("coordinate_system", {})
     convention = coord.get("origin_convention")
     origin = coord.get("origin", "")
     corner = convention == "corner" or (
         convention is None and (origin == "corner" or origin.endswith("_corner")))
     if not corner:
-        problems.append("原点が角である規約（origin_convention: corner）が確認できない（段2対応外）")
+        problems.append("原点が角である規約（origin_convention: corner）が確認できない（対応外）")
     axes = coord.get("axes", {})
     if axes != {"x": "length", "y": "width", "z": "height"}:
-        problems.append("座標軸の対応が x=length/y=width/z=height でない（段2対応外）")
-    for dim_id in ("flange_length", "flange_width", "height"):
+        problems.append("座標軸の対応が x=length/y=width/z=height でない（対応外）")
+    for dim_id in PART_TYPES.get(part_type, ()):
         if dim_nominal(spec, dim_id) is None:
-            problems.append(f"寸法id {dim_id} が宣言に無い（段2対応外）")
+            problems.append(f"part_type {part_type} の必須寸法id {dim_id} が宣言に無い（対応外）")
     thickness = spec.get("material", {}).get("thickness_mm", {}).get("nominal")
     if thickness is None:
-        problems.append("material.thickness_mm.nominal が宣言に無い（段2対応外）")
+        problems.append("material.thickness_mm.nominal が宣言に無い（対応外）")
     return problems
 
 
@@ -135,15 +145,28 @@ def generation_params(spec):
             "diameter_mm": h.get("diameter_mm", {}).get("nominal"),
         })
     rules = spec.get("manufacturing", {}).get("rules", {}) or {}
+    part_type = spec.get("part_type")
     # 生成半径は宣言下限の最大値。関係制約だけの宣言でも板厚分を付ける。
-    bend_radius = rules.get("bend_radius_min_mm") or 0
-    if rules.get("bend_radius_min_vs_thickness"):
-        bend_radius = max(bend_radius,
-                          spec["material"]["thickness_mm"]["nominal"])
+    # flat_panel は曲げなしのため常に0。
+    bend_radius = 0
+    if part_type == "l_bracket":
+        bend_radius = rules.get("bend_radius_min_mm") or 0
+        if rules.get("bend_radius_min_vs_thickness"):
+            bend_radius = max(bend_radius,
+                              spec["material"]["thickness_mm"]["nominal"])
+    if part_type == "flat_panel":
+        length_mm = dim_nominal(spec, "length")
+        width_mm = dim_nominal(spec, "width")
+        height_mm = None
+    else:
+        length_mm = dim_nominal(spec, "flange_length")
+        width_mm = dim_nominal(spec, "flange_width")
+        height_mm = dim_nominal(spec, "height")
     return {
-        "length_mm": dim_nominal(spec, "flange_length"),
-        "width_mm": dim_nominal(spec, "flange_width"),
-        "height_mm": dim_nominal(spec, "height"),
+        "part_type": part_type,
+        "length_mm": length_mm,
+        "width_mm": width_mm,
+        "height_mm": height_mm,
         "thickness_mm": spec["material"]["thickness_mm"]["nominal"],
         "bend_radius_mm": bend_radius,
         "holes": holes,

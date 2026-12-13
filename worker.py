@@ -12,6 +12,7 @@
 生成要求 JSON:
   {
     "params": {
+      "part_type": "l_bracket" | "flat_panel",
       "length_mm": 80, "width_mm": 40, "height_mm": 30,
       "thickness_mm": 3.0, "bend_radius_mm": 3.0,
       "holes": [{"centers_mm": [[10,10], ...], "diameter_mm": 4.5}],
@@ -22,7 +23,10 @@
                 {"format": "dxf",  "path": "out/part.dxf"}]
   }
 
-形状: 板金 L 字ブラケット。原点は底面フランジの角、x=長さ、y=幅、z=高さ。
+形状: part_type で切り替える（段5a）。
+- l_bracket: 板金 L 字ブラケット。原点は底面フランジの角、x=長さ、y=幅、z=高さ。
+- flat_panel: 板金平板パネル（曲げなし）。原点は板の角、x=length、y=width、
+  z=板厚。height_mm は使わず、DXF輪郭は length x width そのままで曲げ線は無い。
 底板は [0,length]x[0,width]x[0,thickness]、壁は y=[width-thickness,width]、
 z=[thickness,height]。穴は底板を z 方向に貫通する。bend_radius_mm が
 正の場合は内側角にその半径のフィレット（曲げ R）を付ける。曲げ R が
@@ -100,14 +104,21 @@ def fail(message):
 
 
 def validate_params(p):
-    for k in ("length_mm", "width_mm", "height_mm", "thickness_mm"):
+    part_type = p.get("part_type", "l_bracket")
+    if part_type not in ("l_bracket", "flat_panel"):
+        raise ValueError(f"params.part_type が未知の部品型: {part_type!r}")
+    keys = ("length_mm", "width_mm", "thickness_mm")
+    if part_type == "l_bracket":
+        keys = keys + ("height_mm",)
+    for k in keys:
         v = p.get(k)
         if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
             raise ValueError(f"params.{k} は正の数値が必要: {v!r}")
-    if p["height_mm"] <= p["thickness_mm"]:
-        raise ValueError("height_mm は thickness_mm より大きい必要がある")
-    if p["thickness_mm"] >= p["width_mm"]:
-        raise ValueError("thickness_mm は width_mm 未満が必要")
+    if part_type == "l_bracket":
+        if p["height_mm"] <= p["thickness_mm"]:
+            raise ValueError("height_mm は thickness_mm より大きい必要がある")
+        if p["thickness_mm"] >= p["width_mm"]:
+            raise ValueError("thickness_mm は width_mm 未満が必要")
     holes = p.get("holes", [])
     if not isinstance(holes, list):
         raise ValueError("params.holes は一覧が必要")
@@ -122,11 +133,13 @@ def validate_params(p):
             x, y = c
             if not (r <= x <= p["length_mm"] - r and r <= y <= p["width_mm"] - r):
                 raise ValueError(f"穴が底板からはみ出す: center={c!r} diameter={d!r}")
-            if y + r > p["width_mm"] - p["thickness_mm"]:
+            if part_type == "l_bracket" and y + r > p["width_mm"] - p["thickness_mm"]:
                 raise ValueError(f"穴が壁と重なる: center={c!r} diameter={d!r}")
     bend_r = p.get("bend_radius_mm", 0)
     if not isinstance(bend_r, (int, float)) or isinstance(bend_r, bool) or bend_r < 0:
         raise ValueError(f"params.bend_radius_mm は非負の数値が必要: {bend_r!r}")
+    if part_type == "flat_panel" and bend_r > 0:
+        raise ValueError("flat_panel（曲げなし）に bend_radius_mm は指定できない")
     keepout = p.get("keepout_box_mm")
     if keepout is not None:
         validate_keepout_box(keepout)
@@ -146,6 +159,8 @@ def validate_keepout_box(box):
 
 def bend_note(p):
     """曲げ R を付けられない理由。付けられる場合は None。"""
+    if p.get("part_type", "l_bracket") == "flat_panel":
+        return None
     r = p.get("bend_radius_mm", 0) or 0
     if r <= 0:
         return None
@@ -166,11 +181,15 @@ def build(p):
     from build123d import Box, Cylinder, Pos, fillet
 
     length, width = p["length_mm"], p["width_mm"]
-    height, t = p["height_mm"], p["thickness_mm"]
-    wall_h = height - t
-    base = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
-    wall = Pos(length / 2, width - t / 2, t + wall_h / 2) * Box(length, t, wall_h)
-    part = base + wall
+    t = p["thickness_mm"]
+    if p.get("part_type", "l_bracket") == "flat_panel":
+        part = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
+    else:
+        height = p["height_mm"]
+        wall_h = height - t
+        base = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
+        wall = Pos(length / 2, width - t / 2, t + wall_h / 2) * Box(length, t, wall_h)
+        part = base + wall
     r = p.get("bend_radius_mm", 0) or 0
     if r > 0 and bend_note(p) is None:
         # 内側角の辺（y=width-t、z=t、x方向の長辺）にフィレットを付ける。
@@ -301,6 +320,8 @@ def measure(shape, keepout_box=None):
 
 def flat_pattern(p):
     """展開寸法と曲げ線位置（docstring の近似式）。"""
+    if p.get("part_type", "l_bracket") == "flat_panel":
+        return p["width_mm"], []
     width, height, t = p["width_mm"], p["height_mm"], p["thickness_mm"]
     r = p.get("bend_radius_mm", 0) or 0
     if bend_note(p) is not None:
