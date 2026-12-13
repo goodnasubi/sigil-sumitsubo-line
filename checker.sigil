@@ -1,0 +1,1805 @@
+module checker
+  targets server
+  trust none
+
+// Sumitsubo 段1: 仕様チェッカ（幾何なし）。
+// 入力は docs/spec-schema.md §4 形式の JSON。仕様そのものの欠落・矛盾を
+// 理由付きで弾き、検査できない項目は unverified と明示して合格と偽らない
+// （ADR 0001 決定3）。幾何生成・実測照合は段2以降で、本チェッカでは
+// 成果物適合判定（conformance）は不合格が無ければ unverified になる。
+
+pub struct Check {
+  id: String,
+  status: String,
+  scope: String,
+  reason: String,
+}
+
+pub struct Tol {
+  nominal: Float,
+  plus: Float,
+  minus: Float,
+  present: Bool,
+}
+
+pub struct Dim {
+  id: String,
+  nominal: Float,
+  plus: Float,
+  minus: Float,
+}
+
+pub struct Hole {
+  id: String,
+  center_count: Int,
+  diameter: Tol,
+  position_tol: Float,
+  edge_min: Float,
+}
+
+pub struct WriteDecl {
+  format: String,
+  dir: String,
+}
+
+pub struct Summary {
+  name: String,
+  version: String,
+  material_name: String,
+  thickness: Tol,
+  has_density: Bool,
+  density: Float,
+  has_envelope: Bool,
+  env_x: Float,
+  env_y: Float,
+  env_z: Float,
+  dims: List<Dim>,
+  holes: List<Hole>,
+  reads: List<String>,
+  writes: List<WriteDecl>,
+  network: String,
+  machine_send: Bool,
+  src_material: Int,
+  src_envelope: Int,
+  src_dimensions: Int,
+  src_holes: Int,
+  src_effects: Int,
+}
+
+pub struct Output {
+  json: String,
+  code: Int,
+}
+
+fn cat(a: String, b: String) -> String
+  intent "文字列を連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return a.as_bytes().concat(&b.as_bytes()).to_string_utf8().unwrap_or("");
+}
+
+fn cat3(a: String, b: String, c: String) -> String
+  intent "文字列を3つ連結する"
+  requires none
+  ensures none
+  effects none
+{
+  return cat(cat(a, b), c);
+}
+
+fn empty_strings() -> List<String>
+  intent "空の文字列一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn empty_ints() -> List<Int>
+  intent "空の整数一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn contains_str(xs: &List<String>, s: String) -> Bool
+  intent "文字列一覧に含まれるか"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    match xs.get(i) {
+      Some(x) => {
+        if x.clone() == s {
+          return true;
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn join_problems(problems: &List<String>) -> String
+  intent "問題の一覧を理由文字列にする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut out = "";
+  let mut i = 0;
+  while i < problems.len() {
+    match problems.get(i) {
+      Some(p) => {
+        if i == 0 {
+          out = p.clone();
+        } else {
+          out = cat3(out, "; ", p.clone());
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+  return out;
+}
+
+fn add_check(checks: &mut List<Check>, id: String, status: String, scope: String, reason: String)
+  intent "検査結果を1件追加する"
+  requires none
+  ensures none
+  effects none
+{
+  checks.push(Check { id: id, status: status, scope: scope, reason: reason });
+}
+
+fn finish_check(checks: &mut List<Check>, id: String, scope: String, problems: &List<String>, ok_reason: String)
+  intent "問題があれば fail、無ければ pass として検査結果を追加する"
+  requires none
+  ensures none
+  effects none
+{
+  if problems.len() > 0 {
+    add_check(&mut checks, id, "fail", scope, join_problems(&problems));
+  } else {
+    add_check(&mut checks, id, "pass", scope, ok_reason);
+  }
+}
+
+fn int_at(xs: &List<Int>, i: Int) -> Int
+  intent "整数一覧の要素（範囲外は -1）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v,
+    None => -1,
+  };
+  return -1;
+}
+
+fn float_at(xs: &List<Float>, i: Int) -> Float
+  intent "小数一覧の要素（範囲外は 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v,
+    None => 0.0,
+  };
+  return 0.0;
+}
+
+// --- JSON 平坦ノード表の読み取り ---
+
+fn node_kind(nodes: &List<JsonNode>, idx: Int) -> Int
+  intent "ノードの種類（0 null,1 bool,2 int,3 float,4 string,5 array,6 object,-1 無効）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return -1;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Null => 0,
+      JsonNode.Bool(_) => 1,
+      JsonNode.Int(_) => 2,
+      JsonNode.Float(_) => 3,
+      JsonNode.Str(_) => 4,
+      JsonNode.Array(_) => 5,
+      JsonNode.Object(_) => 6,
+    },
+    None => -1,
+  };
+  return -1;
+}
+
+fn field_idx(nodes: &List<JsonNode>, obj: Int, key: String) -> Int
+  intent "オブジェクトの項目のノード番号（無ければ -1）"
+  requires none
+  ensures none
+  effects none
+{
+  if obj < 0 {
+    return -1;
+  }
+  match nodes.get(obj) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                if f.name() == key {
+                  return f.index();
+                }
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return -1;
+        }
+        _ => {
+          return -1;
+        }
+      }
+    }
+    None => {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+fn obj_keys(nodes: &List<JsonNode>, obj: Int) -> List<String>
+  intent "オブジェクトのキー一覧"
+  requires none
+  ensures none
+  effects none
+{
+  let mut keys = empty_strings();
+  if obj < 0 {
+    return keys;
+  }
+  match nodes.get(obj) {
+    Some(n) => {
+      match n {
+        JsonNode.Object(fields) => {
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                keys.push(f.name());
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+        }
+        _ => {}
+      }
+    }
+    None => {}
+  }
+  return keys;
+}
+
+fn arr_items(nodes: &List<JsonNode>, idx: Int) -> List<Int>
+  intent "配列の要素ノード番号一覧（配列でなければ空）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return empty_ints();
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Array(items) => items.clone(),
+      _ => empty_ints(),
+    },
+    None => empty_ints(),
+  };
+  return empty_ints();
+}
+
+fn get_str(nodes: &List<JsonNode>, idx: Int) -> String
+  intent "文字列ノードの値（文字列でなければ空）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return "";
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Str(s) => s.clone(),
+      _ => "",
+    },
+    None => "",
+  };
+  return "";
+}
+
+fn get_num(nodes: &List<JsonNode>, idx: Int) -> Float
+  intent "数値ノードの値（数値でなければ 0.0）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return 0.0;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Int(v) => to_float(v),
+      JsonNode.Float(v) => v,
+      _ => 0.0,
+    },
+    None => 0.0,
+  };
+  return 0.0;
+}
+
+fn get_bool(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "真偽ノードの値（真偽でなければ false）"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return false;
+  }
+  return match nodes.get(idx) {
+    Some(n) => match n {
+      JsonNode.Bool(v) => v,
+      _ => false,
+    },
+    None => false,
+  };
+  return false;
+}
+
+fn is_num(nodes: &List<JsonNode>, idx: Int) -> Bool
+  intent "数値ノードか"
+  requires none
+  ensures none
+  effects none
+{
+  let k = node_kind(&nodes, idx);
+  return k == 2 || k == 3;
+}
+
+// --- 出力 JSON の組み立て（平坦ノード表） ---
+
+fn b_str(b: &mut List<JsonNode>, s: String) -> Int
+  intent "文字列ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Str(s));
+  return b.len() - 1;
+}
+
+fn b_num(b: &mut List<JsonNode>, v: Float) -> Int
+  intent "数値ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Float(v));
+  return b.len() - 1;
+}
+
+fn b_int(b: &mut List<JsonNode>, v: Int) -> Int
+  intent "整数ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Int(v));
+  return b.len() - 1;
+}
+
+fn b_bool(b: &mut List<JsonNode>, v: Bool) -> Int
+  intent "真偽ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Bool(v));
+  return b.len() - 1;
+}
+
+fn b_null(b: &mut List<JsonNode>) -> Int
+  intent "null ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Null);
+  return b.len() - 1;
+}
+
+fn b_arr(b: &mut List<JsonNode>, items: List<Int>) -> Int
+  intent "配列ノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Array(items));
+  return b.len() - 1;
+}
+
+fn b_obj(b: &mut List<JsonNode>, fields: List<JsonField>) -> Int
+  intent "オブジェクトノードを追加して番号を返す"
+  requires none
+  ensures none
+  effects none
+{
+  b.push(JsonNode.Object(fields));
+  return b.len() - 1;
+}
+
+fn empty_fields() -> List<JsonField>
+  intent "空の項目一覧"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn b_tol(b: &mut List<JsonNode>, t: &Tol) -> Int
+  intent "公差つき寸法を JSON オブジェクトにする（未指定は null）"
+  requires none
+  ensures none
+  effects none
+{
+  if !t.present {
+    return b_null(&mut b);
+  }
+  let n = b_num(&mut b, t.nominal);
+  let p = b_num(&mut b, t.plus);
+  let m = b_num(&mut b, t.minus);
+  let mut fields = empty_fields();
+  fields.push(JsonField.new("nominal", n));
+  fields.push(JsonField.new("tol_plus", p));
+  fields.push(JsonField.new("tol_minus", m));
+  return b_obj(&mut b, fields);
+}
+
+fn copy_node(b: &mut List<JsonNode>, nodes: &List<JsonNode>, idx: Int) -> Int
+  intent "入力 JSON の部分木を出力の平坦ノード表へ写す（数値表記を保つ）"
+  requires none
+  ensures none
+  effects none
+{
+  match nodes.get(idx) {
+    Some(n) => {
+      match n {
+        JsonNode.Null => {
+          return b_null(&mut b);
+        }
+        JsonNode.Bool(v) => {
+          return b_bool(&mut b, v);
+        }
+        JsonNode.Int(v) => {
+          return b_int(&mut b, v);
+        }
+        JsonNode.Float(v) => {
+          return b_num(&mut b, v);
+        }
+        JsonNode.Str(v) => {
+          return b_str(&mut b, v.clone());
+        }
+        JsonNode.Array(items) => {
+          let mut copied = empty_ints();
+          let mut i = 0;
+          while i < items.len() {
+            copied.push(copy_node(&mut b, &nodes, int_at(&items, i)));
+            i = i + 1;
+          }
+          return b_arr(&mut b, copied);
+        }
+        JsonNode.Object(fields) => {
+          let mut copied_fields = empty_fields();
+          let mut i = 0;
+          while i < fields.len() {
+            match fields.get(i) {
+              Some(f) => {
+                let child = copy_node(&mut b, &nodes, f.index());
+                copied_fields.push(JsonField.new(f.name(), child));
+              }
+              None => {}
+            }
+            i = i + 1;
+          }
+          return b_obj(&mut b, copied_fields);
+        }
+      }
+    }
+    None => {
+      return b_null(&mut b);
+    }
+  }
+  return b_null(&mut b);
+}
+
+fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage1: String, overall: String, conformance: String, conformance_reason: String) -> String
+  intent "仕様一覧の要約と検査結果を機械可読 JSON 文字列にする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = List.new();
+  let name_i = b_str(&mut b, s.name.clone());
+  let version_i = b_str(&mut b, s.version.clone());
+  // material
+  let mat_name_i = b_str(&mut b, s.material_name.clone());
+  let thick_i = b_tol(&mut b, &s.thickness);
+  let mut density_i = 0;
+  if s.has_density {
+    density_i = b_num(&mut b, s.density);
+  } else {
+    density_i = b_null(&mut b);
+  }
+  let mut mat_fields = empty_fields();
+  mat_fields.push(JsonField.new("name", mat_name_i));
+  mat_fields.push(JsonField.new("thickness_mm", thick_i));
+  mat_fields.push(JsonField.new("density_g_cm3", density_i));
+  let mut material_i = b_obj(&mut b, mat_fields);
+  if s.src_material >= 0 {
+    material_i = copy_node(&mut b, &nodes, s.src_material);
+  }
+  // envelope
+  let mut envelope_i = 0;
+  if s.has_envelope {
+    let x = b_num(&mut b, s.env_x);
+    let y = b_num(&mut b, s.env_y);
+    let z = b_num(&mut b, s.env_z);
+    let mut ef = empty_fields();
+    ef.push(JsonField.new("x_max", x));
+    ef.push(JsonField.new("y_max", y));
+    ef.push(JsonField.new("z_max", z));
+    envelope_i = b_obj(&mut b, ef);
+  } else {
+    envelope_i = b_null(&mut b);
+  }
+  if s.src_envelope >= 0 {
+    envelope_i = copy_node(&mut b, &nodes, s.src_envelope);
+  }
+  // dimensions
+  let mut dim_items = empty_ints();
+  let mut di = 0;
+  while di < s.dims.len() {
+    match s.dims.get(di) {
+      Some(d) => {
+        let id_i = b_str(&mut b, d.id.clone());
+        let n_i = b_num(&mut b, d.nominal);
+        let p_i = b_num(&mut b, d.plus);
+        let m_i = b_num(&mut b, d.minus);
+        let mut df = empty_fields();
+        df.push(JsonField.new("id", id_i));
+        df.push(JsonField.new("nominal_mm", n_i));
+        df.push(JsonField.new("tol_plus_mm", p_i));
+        df.push(JsonField.new("tol_minus_mm", m_i));
+        dim_items.push(b_obj(&mut b, df));
+      }
+      None => {}
+    }
+    di = di + 1;
+  }
+  let mut dims_i = b_arr(&mut b, dim_items);
+  if s.src_dimensions >= 0 {
+    dims_i = copy_node(&mut b, &nodes, s.src_dimensions);
+  }
+  // holes
+  let mut hole_items = empty_ints();
+  let mut hi = 0;
+  while hi < s.holes.len() {
+    match s.holes.get(hi) {
+      Some(h) => {
+        let id_i = b_str(&mut b, h.id.clone());
+        let count_i = b_int(&mut b, h.center_count);
+        let dia_i = b_tol(&mut b, &h.diameter);
+        let pos_i = b_num(&mut b, h.position_tol);
+        let edge_i = b_num(&mut b, h.edge_min);
+        let mut hf = empty_fields();
+        hf.push(JsonField.new("id", id_i));
+        hf.push(JsonField.new("center_count", count_i));
+        hf.push(JsonField.new("diameter_mm", dia_i));
+        hf.push(JsonField.new("position_tol_mm", pos_i));
+        hf.push(JsonField.new("edge_distance_min_mm", edge_i));
+        hole_items.push(b_obj(&mut b, hf));
+      }
+      None => {}
+    }
+    hi = hi + 1;
+  }
+  let mut holes_i = b_arr(&mut b, hole_items);
+  if s.src_holes >= 0 {
+    holes_i = copy_node(&mut b, &nodes, s.src_holes);
+  }
+  // effects
+  let mut read_items = empty_ints();
+  let mut ri = 0;
+  while ri < s.reads.len() {
+    match s.reads.get(ri) {
+      Some(r) => {
+        read_items.push(b_str(&mut b, r.clone()));
+      }
+      None => {}
+    }
+    ri = ri + 1;
+  }
+  let reads_i = b_arr(&mut b, read_items);
+  let mut write_items = empty_ints();
+  let mut wi = 0;
+  while wi < s.writes.len() {
+    match s.writes.get(wi) {
+      Some(w) => {
+        let f_i = b_str(&mut b, w.format.clone());
+        let d_i = b_str(&mut b, w.dir.clone());
+        let mut wf = empty_fields();
+        wf.push(JsonField.new("format", f_i));
+        wf.push(JsonField.new("dir", d_i));
+        write_items.push(b_obj(&mut b, wf));
+      }
+      None => {}
+    }
+    wi = wi + 1;
+  }
+  let writes_i = b_arr(&mut b, write_items);
+  let network_i = b_str(&mut b, s.network.clone());
+  let machine_i = b_bool(&mut b, s.machine_send);
+  let mut eff_fields = empty_fields();
+  eff_fields.push(JsonField.new("reads", reads_i));
+  eff_fields.push(JsonField.new("writes", writes_i));
+  eff_fields.push(JsonField.new("network", network_i));
+  eff_fields.push(JsonField.new("machine_send", machine_i));
+  let mut effects_i = b_obj(&mut b, eff_fields);
+  if s.src_effects >= 0 {
+    effects_i = copy_node(&mut b, &nodes, s.src_effects);
+  }
+  // checks
+  let mut check_items = empty_ints();
+  let mut ci = 0;
+  while ci < checks.len() {
+    match checks.get(ci) {
+      Some(c) => {
+        let id_i = b_str(&mut b, c.id.clone());
+        let st_i = b_str(&mut b, c.status.clone());
+        let sc_i = b_str(&mut b, c.scope.clone());
+        let re_i = b_str(&mut b, c.reason.clone());
+        let mut cf = empty_fields();
+        cf.push(JsonField.new("id", id_i));
+        cf.push(JsonField.new("status", st_i));
+        cf.push(JsonField.new("scope", sc_i));
+        cf.push(JsonField.new("reason", re_i));
+        check_items.push(b_obj(&mut b, cf));
+      }
+      None => {}
+    }
+    ci = ci + 1;
+  }
+  let checks_i = b_arr(&mut b, check_items);
+  let stage1_i = b_str(&mut b, stage1);
+  let overall_i = b_str(&mut b, overall);
+  let conf_i = b_str(&mut b, conformance);
+  let conf_reason_i = b_str(&mut b, conformance_reason);
+  let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("name", name_i));
+  root_fields.push(JsonField.new("version", version_i));
+  root_fields.push(JsonField.new("material", material_i));
+  root_fields.push(JsonField.new("envelope_mm", envelope_i));
+  root_fields.push(JsonField.new("dimensions", dims_i));
+  root_fields.push(JsonField.new("holes", holes_i));
+  root_fields.push(JsonField.new("effects", effects_i));
+  root_fields.push(JsonField.new("checks", checks_i));
+  root_fields.push(JsonField.new("stage1", stage1_i));
+  root_fields.push(JsonField.new("overall", overall_i));
+  root_fields.push(JsonField.new("conformance", conf_i));
+  root_fields.push(JsonField.new("conformance_reason", conf_reason_i));
+  let root = b_obj(&mut b, root_fields);
+  let value = JsonValue.new(b, root);
+  return match json.stringify(&value) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "",
+  };
+  return "";
+}
+
+fn empty_nodes() -> List<JsonNode>
+  intent "空のノード表"
+  requires none
+  ensures none
+  effects none
+{
+  return List.new();
+}
+
+fn empty_summary() -> Summary
+  intent "空の仕様要約"
+  requires none
+  ensures none
+  effects none
+{
+  return Summary { name: "", version: "", material_name: "", thickness: Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false }, has_density: false, density: 0.0, has_envelope: false, env_x: 0.0, env_y: 0.0, env_z: 0.0, dims: List.new(), holes: List.new(), reads: List.new(), writes: List.new(), network: "", machine_send: false, src_material: -1, src_envelope: -1, src_dimensions: -1, src_holes: -1, src_effects: -1 };
+}
+
+fn simple_output(id: String, reason: String) -> Output
+  intent "入力が読めない場合の不合格 JSON"
+  requires none
+  ensures none
+  effects none
+{
+  let mut checks = List.new();
+  add_check(&mut checks, id, "fail", "stage1", reason);
+  let json_text = build_output(&empty_summary(), &empty_nodes(), &checks, "fail", "fail", "fail", "入力を検査できていないため適合とは言えない");
+  return Output { json: json_text, code: 1 };
+}
+
+// --- 検査本体 ---
+
+fn check_unknown(nodes: &List<JsonNode>, obj: Int, allowed: &List<String>, path: String, problems: &mut List<String>)
+  intent "未知の項目を列挙する"
+  requires none
+  ensures none
+  effects none
+{
+  let keys = obj_keys(&nodes, obj);
+  let mut i = 0;
+  while i < keys.len() {
+    match keys.get(i) {
+      Some(k) => {
+        if !contains_str(&allowed, k.clone()) {
+          problems.push(cat3(path.clone(), " に未知の項目 ", k.clone()));
+        }
+      }
+      None => {}
+    }
+    i = i + 1;
+  }
+}
+
+fn expect_string(nodes: &List<JsonNode>, obj: Int, key: String, path: String, problems: &mut List<String>) -> String
+  intent "文字列項目を読む（型違いは問題として記録）"
+  requires none
+  ensures none
+  effects none
+{
+  let idx = field_idx(&nodes, obj, key.clone());
+  if idx < 0 {
+    return "";
+  }
+  if node_kind(&nodes, idx) != 4 {
+    problems.push(cat3(path, ".", cat(key, " は文字列でなければならない")));
+    return "";
+  }
+  return get_str(&nodes, idx);
+}
+
+fn expect_number(nodes: &List<JsonNode>, obj: Int, key: String, path: String, problems: &mut List<String>) -> Float
+  intent "数値項目を読む（型違いは問題として記録）"
+  requires none
+  ensures none
+  effects none
+{
+  let idx = field_idx(&nodes, obj, key.clone());
+  if idx < 0 {
+    return 0.0;
+  }
+  if !is_num(&nodes, idx) {
+    problems.push(cat3(path, ".", cat(key, " は数値でなければならない")));
+    return 0.0;
+  }
+  return get_num(&nodes, idx);
+}
+
+fn read_tol(nodes: &List<JsonNode>, idx: Int, path: String, type_problems: &mut List<String>) -> Tol
+  intent "公差つき寸法 {nominal,tol_plus,tol_minus} を読む"
+  requires none
+  ensures none
+  effects none
+{
+  if idx < 0 {
+    return Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false };
+  }
+  if node_kind(&nodes, idx) != 6 {
+    type_problems.push(cat(path, " はオブジェクトでなければならない"));
+    return Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false };
+  }
+  let mut allowed = empty_strings();
+  allowed.push("nominal");
+  allowed.push("tol_plus");
+  allowed.push("tol_minus");
+  check_unknown(&nodes, idx, &allowed, path.clone(), &mut type_problems);
+  let n_idx = field_idx(&nodes, idx, "nominal");
+  let p_idx = field_idx(&nodes, idx, "tol_plus");
+  let m_idx = field_idx(&nodes, idx, "tol_minus");
+  if n_idx < 0 || p_idx < 0 || m_idx < 0 {
+    type_problems.push(cat(path, " には nominal/tol_plus/tol_minus がすべて必要"));
+    return Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false };
+  }
+  if !is_num(&nodes, n_idx) || !is_num(&nodes, p_idx) || !is_num(&nodes, m_idx) {
+    type_problems.push(cat(path, " の nominal/tol_plus/tol_minus は数値でなければならない"));
+    return Tol { nominal: 0.0, plus: 0.0, minus: 0.0, present: false };
+  }
+  return Tol { nominal: get_num(&nodes, n_idx), plus: get_num(&nodes, p_idx), minus: get_num(&nodes, m_idx), present: true };
+}
+
+fn tol_problems(label: String, t: &Tol, problems: &mut List<String>)
+  intent "公差の矛盾（偏差負・両側ゼロ・下限0以下）を列挙する"
+  requires none
+  ensures none
+  effects none
+{
+  if !t.present {
+    return;
+  }
+  if t.nominal <= 0.0 {
+    problems.push(cat(label.clone(), " の nominal は正でなければならない"));
+  }
+  if t.plus < 0.0 || t.minus < 0.0 {
+    problems.push(cat(label.clone(), " の偏差は非負でなければならない"));
+  }
+  if t.plus == 0.0 && t.minus == 0.0 {
+    problems.push(cat(label.clone(), " の公差が両側ゼロ（完全一致の要求）になっている"));
+  }
+  if t.nominal - t.minus <= 0.0 {
+    problems.push(cat(label.clone(), " の下限 nominal-tol_minus が0以下になっている"));
+  }
+}
+
+fn dir_problems(dir: String, problems: &mut List<String>)
+  intent "書き出し先が絶対パスや .. を含まないか検査する"
+  requires none
+  ensures none
+  effects none
+{
+  if dir == "" {
+    problems.push("effects.writes の dir が空");
+    return;
+  }
+  let bytes = dir.as_bytes();
+  match bytes.get(0) {
+    Some(c) => {
+      if c == 47 {
+        problems.push(cat("書き出し先が絶対パスになっている: ", dir.clone()));
+      }
+    }
+    None => {}
+  }
+  // パス要素としての .. を探す（前後が / または端）
+  let mut i = 0;
+  while i + 1 < bytes.byte_len() {
+    let a = bytes.get(i).unwrap_or(0);
+    let b = bytes.get(i + 1).unwrap_or(0);
+    if a == 46 && b == 46 {
+      let mut before_ok = i == 0;
+      if i > 0 && bytes.get(i - 1).unwrap_or(0) == 47 {
+        before_ok = true;
+      }
+      let mut after_ok = i + 2 == bytes.byte_len();
+      if i + 2 < bytes.byte_len() && bytes.get(i + 2).unwrap_or(0) == 47 {
+        after_ok = true;
+      }
+      if before_ok && after_ok {
+        problems.push(cat("書き出し先に .. が含まれている: ", dir.clone()));
+        return;
+      }
+    }
+    i = i + 1;
+  }
+}
+
+fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_writes: &List<String>) -> Output
+  intent "仕様 JSON を検査し、要約と検査結果の JSON と終了コードを返す"
+  requires none
+  ensures none
+  effects none
+{
+  let mut checks = List.new();
+  add_check(&mut checks, "json_parse", "pass", "stage1", "JSONとして読めた");
+  let mut summary = empty_summary();
+  let mut type_problems = empty_strings();
+  let mut required_problems = empty_strings();
+  let mut unknown_problems = empty_strings();
+
+  if node_kind(&nodes, root) != 6 {
+    type_problems.push("仕様のトップレベルはオブジェクトでなければならない");
+    required_problems.push("必須項目が読めない（トップレベルがオブジェクトでない）");
+    finish_check(&mut checks, "required_fields", "stage1", &required_problems, "");
+    finish_check(&mut checks, "types", "stage1", &type_problems, "");
+    let json_text = build_output(&summary, &nodes, &checks, "fail", "fail", "fail", "仕様が読めていないため適合とは言えない");
+    return Output { json: json_text, code: 1 };
+  }
+
+  // 未知のトップレベル項目
+  let mut top_allowed = empty_strings();
+  top_allowed.push("name");
+  top_allowed.push("version");
+  top_allowed.push("units");
+  top_allowed.push("coordinate_system");
+  top_allowed.push("material");
+  top_allowed.push("mass_max_g");
+  top_allowed.push("volume_max_cm3");
+  top_allowed.push("envelope_mm");
+  top_allowed.push("dimensions");
+  top_allowed.push("holes");
+  top_allowed.push("clearance");
+  top_allowed.push("manufacturing");
+  top_allowed.push("effects");
+  check_unknown(&nodes, root, &top_allowed, "トップレベル", &mut unknown_problems);
+
+  // 必須項目の存在
+  let mut required_keys = empty_strings();
+  required_keys.push("name");
+  required_keys.push("version");
+  required_keys.push("units");
+  required_keys.push("coordinate_system");
+  required_keys.push("material");
+  required_keys.push("envelope_mm");
+  required_keys.push("dimensions");
+  required_keys.push("manufacturing");
+  required_keys.push("effects");
+  let mut rk = 0;
+  while rk < required_keys.len() {
+    match required_keys.get(rk) {
+      Some(k) => {
+        if field_idx(&nodes, root, k.clone()) < 0 {
+          required_problems.push(cat("必須項目が無い: ", k.clone()));
+        }
+      }
+      None => {}
+    }
+    rk = rk + 1;
+  }
+
+  summary.name = expect_string(&nodes, root, "name", "仕様", &mut type_problems);
+  summary.version = expect_string(&nodes, root, "version", "仕様", &mut type_problems);
+  if field_idx(&nodes, root, "name") >= 0 && summary.name == "" {
+    required_problems.push("name が空");
+  }
+  if field_idx(&nodes, root, "version") >= 0 && summary.version == "" {
+    required_problems.push("version が空");
+  }
+
+  // units
+  let mut unit_problems = empty_strings();
+  let units_idx = field_idx(&nodes, root, "units");
+  if units_idx >= 0 {
+    if node_kind(&nodes, units_idx) != 6 {
+      type_problems.push("units はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("length");
+      allowed.push("mass");
+      allowed.push("density");
+      allowed.push("volume");
+      check_unknown(&nodes, units_idx, &allowed, "units", &mut unknown_problems);
+      let length = expect_string(&nodes, units_idx, "length", "units", &mut type_problems);
+      let mass = expect_string(&nodes, units_idx, "mass", "units", &mut type_problems);
+      let density_u = expect_string(&nodes, units_idx, "density", "units", &mut type_problems);
+      let volume_u = expect_string(&nodes, units_idx, "volume", "units", &mut type_problems);
+      if length != "mm" {
+        unit_problems.push(cat("units.length は mm でなければならない: ", length));
+      }
+      if mass != "g" {
+        unit_problems.push(cat("units.mass は g でなければならない: ", mass));
+      }
+      if density_u != "g/cm3" {
+        unit_problems.push(cat("units.density は g/cm3 でなければならない: ", density_u));
+      }
+      if volume_u != "cm3" {
+        unit_problems.push(cat("units.volume は cm3 でなければならない: ", volume_u));
+      }
+    }
+  }
+
+  // coordinate_system
+  let coord_idx = field_idx(&nodes, root, "coordinate_system");
+  if coord_idx >= 0 {
+    if node_kind(&nodes, coord_idx) != 6 {
+      type_problems.push("coordinate_system はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("origin");
+      allowed.push("axes");
+      check_unknown(&nodes, coord_idx, &allowed, "coordinate_system", &mut unknown_problems);
+      let origin = expect_string(&nodes, coord_idx, "origin", "coordinate_system", &mut type_problems);
+      if origin == "" {
+        required_problems.push("coordinate_system.origin が無いか空");
+      }
+      let axes_idx = field_idx(&nodes, coord_idx, "axes");
+      if axes_idx < 0 {
+        required_problems.push("coordinate_system.axes が無い");
+      } else if node_kind(&nodes, axes_idx) != 6 {
+        type_problems.push("coordinate_system.axes はオブジェクトでなければならない");
+      } else {
+        let mut axes_allowed = empty_strings();
+        axes_allowed.push("x");
+        axes_allowed.push("y");
+        axes_allowed.push("z");
+        check_unknown(&nodes, axes_idx, &axes_allowed, "coordinate_system.axes", &mut unknown_problems);
+        let ax = expect_string(&nodes, axes_idx, "x", "coordinate_system.axes", &mut type_problems);
+        let ay = expect_string(&nodes, axes_idx, "y", "coordinate_system.axes", &mut type_problems);
+        let az = expect_string(&nodes, axes_idx, "z", "coordinate_system.axes", &mut type_problems);
+        if ax == "" || ay == "" || az == "" {
+          required_problems.push("coordinate_system.axes の x/y/z がすべて必要");
+        }
+      }
+    }
+  }
+
+  // manufacturing.process（材料の板厚必須判定に先に読む）
+  let mfg_idx = field_idx(&nodes, root, "manufacturing");
+  let mut process_name = "";
+  let mut mfg_problems = empty_strings();
+  if mfg_idx >= 0 {
+    if node_kind(&nodes, mfg_idx) != 6 {
+      type_problems.push("manufacturing はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("process");
+      allowed.push("rules");
+      check_unknown(&nodes, mfg_idx, &allowed, "manufacturing", &mut unknown_problems);
+      process_name = expect_string(&nodes, mfg_idx, "process", "manufacturing", &mut type_problems);
+      if process_name == "" {
+        mfg_problems.push("manufacturing.process が無いか空");
+      } else if process_name != "sheet_metal" && process_name != "machining" && process_name != "3d_print" {
+        mfg_problems.push(cat("manufacturing.process が列挙外: ", process_name.clone()));
+      }
+    }
+  }
+
+  // material
+  let mut material_problems = empty_strings();
+  let mat_idx = field_idx(&nodes, root, "material");
+  summary.src_material = mat_idx;
+  if mat_idx >= 0 {
+    if node_kind(&nodes, mat_idx) != 6 {
+      type_problems.push("material はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("name");
+      allowed.push("thickness_mm");
+      allowed.push("density_g_cm3");
+      check_unknown(&nodes, mat_idx, &allowed, "material", &mut unknown_problems);
+      summary.material_name = expect_string(&nodes, mat_idx, "name", "material", &mut type_problems);
+      if summary.material_name == "" {
+        material_problems.push("材料未指定（material.name が無いか空）");
+      }
+      let thick_idx = field_idx(&nodes, mat_idx, "thickness_mm");
+      if thick_idx < 0 {
+        if process_name == "sheet_metal" {
+          material_problems.push("板金では material.thickness_mm が必須");
+        }
+      } else {
+        summary.thickness = read_tol(&nodes, thick_idx, "material.thickness_mm", &mut type_problems);
+      }
+      let density_idx = field_idx(&nodes, mat_idx, "density_g_cm3");
+      if density_idx >= 0 {
+        if is_num(&nodes, density_idx) {
+          summary.has_density = true;
+          summary.density = get_num(&nodes, density_idx);
+          if summary.density <= 0.0 {
+            material_problems.push("material.density_g_cm3 は正でなければならない");
+          }
+        } else {
+          type_problems.push("material.density_g_cm3 は数値でなければならない");
+        }
+      }
+    }
+  } else {
+    material_problems.push("材料未指定（material が無い）");
+  }
+
+  // envelope
+  let env_idx = field_idx(&nodes, root, "envelope_mm");
+  summary.src_envelope = env_idx;
+  if env_idx >= 0 {
+    if node_kind(&nodes, env_idx) != 6 {
+      type_problems.push("envelope_mm はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("x_max");
+      allowed.push("y_max");
+      allowed.push("z_max");
+      check_unknown(&nodes, env_idx, &allowed, "envelope_mm", &mut unknown_problems);
+      let has_x = field_idx(&nodes, env_idx, "x_max") >= 0;
+      let has_y = field_idx(&nodes, env_idx, "y_max") >= 0;
+      let has_z = field_idx(&nodes, env_idx, "z_max") >= 0;
+      summary.env_x = expect_number(&nodes, env_idx, "x_max", "envelope_mm", &mut type_problems);
+      summary.env_y = expect_number(&nodes, env_idx, "y_max", "envelope_mm", &mut type_problems);
+      summary.env_z = expect_number(&nodes, env_idx, "z_max", "envelope_mm", &mut type_problems);
+      if !has_x || !has_y || !has_z {
+        required_problems.push("envelope_mm には x_max/y_max/z_max がすべて必要");
+      } else {
+        summary.has_envelope = true;
+        if summary.env_x <= 0.0 || summary.env_y <= 0.0 || summary.env_z <= 0.0 {
+          required_problems.push("envelope_mm の各上限は正でなければならない");
+        }
+      }
+    }
+  }
+
+  // dimensions
+  let mut dim_problems = empty_strings();
+  let mut tol_all_problems = empty_strings();
+  tol_problems("material.thickness_mm", &summary.thickness, &mut tol_all_problems);
+  let dims_idx = field_idx(&nodes, root, "dimensions");
+  summary.src_dimensions = dims_idx;
+  let mut dim_ids = empty_strings();
+  if dims_idx >= 0 {
+    if node_kind(&nodes, dims_idx) != 5 {
+      type_problems.push("dimensions は配列でなければならない");
+    } else {
+      let items = arr_items(&nodes, dims_idx);
+      if items.len() == 0 {
+        dim_problems.push("dimensions が空");
+      }
+      let mut i = 0;
+      while i < items.len() {
+        let item = int_at(&items, i);
+        if node_kind(&nodes, item) != 6 {
+          type_problems.push("dimensions の要素はオブジェクトでなければならない");
+        } else {
+          let mut allowed = empty_strings();
+          allowed.push("id");
+          allowed.push("nominal_mm");
+          allowed.push("tol_plus_mm");
+          allowed.push("tol_minus_mm");
+          check_unknown(&nodes, item, &allowed, "dimensions[]", &mut unknown_problems);
+          let id = expect_string(&nodes, item, "id", "dimensions[]", &mut type_problems);
+          if id == "" {
+            dim_problems.push("dimensions に id が無いか空の要素がある");
+          } else if contains_str(&dim_ids, id.clone()) {
+            dim_problems.push(cat("dimensions の id が重複している: ", id.clone()));
+          } else {
+            dim_ids.push(id.clone());
+          }
+          let has_n = field_idx(&nodes, item, "nominal_mm") >= 0;
+          let has_p = field_idx(&nodes, item, "tol_plus_mm") >= 0;
+          let has_m = field_idx(&nodes, item, "tol_minus_mm") >= 0;
+          if !has_n || !has_p || !has_m {
+            type_problems.push(cat("dimensions ", cat(id.clone(), " には nominal_mm/tol_plus_mm/tol_minus_mm がすべて必要")));
+          }
+          let nominal = expect_number(&nodes, item, "nominal_mm", "dimensions[]", &mut type_problems);
+          let plus = expect_number(&nodes, item, "tol_plus_mm", "dimensions[]", &mut type_problems);
+          let minus = expect_number(&nodes, item, "tol_minus_mm", "dimensions[]", &mut type_problems);
+          summary.dims.push(Dim { id: id.clone(), nominal: nominal, plus: plus, minus: minus });
+          let t = Tol { nominal: nominal, plus: plus, minus: minus, present: has_n && has_p && has_m };
+          tol_problems(cat("dimensions ", id), &t, &mut tol_all_problems);
+        }
+        i = i + 1;
+      }
+    }
+  }
+
+  // holes
+  let holes_idx = field_idx(&nodes, root, "holes");
+  summary.src_holes = holes_idx;
+  let mut hole_problems = empty_strings();
+  let mut hole_ids = empty_strings();
+  // 穴径の下限（製造規則との照合用に保持）
+  let mut hole_dia_lowers = List.new();
+  if holes_idx >= 0 {
+    if node_kind(&nodes, holes_idx) != 5 {
+      type_problems.push("holes は配列でなければならない");
+    } else {
+      let items = arr_items(&nodes, holes_idx);
+      let mut i = 0;
+      while i < items.len() {
+        let item = int_at(&items, i);
+        if node_kind(&nodes, item) != 6 {
+          type_problems.push("holes の要素はオブジェクトでなければならない");
+        } else {
+          let mut allowed = empty_strings();
+          allowed.push("id");
+          allowed.push("centers_mm");
+          allowed.push("diameter_mm");
+          allowed.push("position_tol_mm");
+          allowed.push("edge_distance_min_mm");
+          check_unknown(&nodes, item, &allowed, "holes[]", &mut unknown_problems);
+          let id = expect_string(&nodes, item, "id", "holes[]", &mut type_problems);
+          if id == "" {
+            hole_problems.push("holes に id が無いか空の要素がある");
+          } else if contains_str(&hole_ids, id.clone()) {
+            hole_problems.push(cat("holes の id が重複している: ", id.clone()));
+          } else {
+            hole_ids.push(id.clone());
+          }
+          let dia_idx = field_idx(&nodes, item, "diameter_mm");
+          let diameter = read_tol(&nodes, dia_idx, cat("holes ", cat(id.clone(), ".diameter_mm")), &mut type_problems);
+          if dia_idx < 0 {
+            type_problems.push(cat("holes ", cat(id.clone(), " には diameter_mm が必要")));
+          }
+          tol_problems(cat("holes ", cat(id.clone(), ".diameter_mm")), &diameter, &mut tol_all_problems);
+          if diameter.present {
+            hole_dia_lowers.push(diameter.nominal - diameter.minus);
+          }
+          let has_pos = field_idx(&nodes, item, "position_tol_mm") >= 0;
+          let has_edge = field_idx(&nodes, item, "edge_distance_min_mm") >= 0;
+          if !has_pos || !has_edge {
+            type_problems.push(cat("holes ", cat(id.clone(), " には position_tol_mm/edge_distance_min_mm が必要")));
+          }
+          let position_tol = expect_number(&nodes, item, "position_tol_mm", "holes[]", &mut type_problems);
+          let edge_min = expect_number(&nodes, item, "edge_distance_min_mm", "holes[]", &mut type_problems);
+          if position_tol < 0.0 {
+            hole_problems.push(cat("holes ", cat(id.clone(), " の position_tol_mm は非負でなければならない")));
+          }
+          if edge_min < 0.0 {
+            hole_problems.push(cat("holes ", cat(id.clone(), " の edge_distance_min_mm は非負でなければならない")));
+          }
+          let centers_idx = field_idx(&nodes, item, "centers_mm");
+          let mut center_count = 0;
+          if centers_idx < 0 {
+            type_problems.push(cat("holes ", cat(id.clone(), " には centers_mm が必要")));
+          } else if node_kind(&nodes, centers_idx) != 5 {
+            type_problems.push("holes[].centers_mm は配列でなければならない");
+          } else {
+            let centers = arr_items(&nodes, centers_idx);
+            center_count = centers.len();
+            if centers.len() == 0 {
+              hole_problems.push(cat("holes ", cat(id.clone(), " の centers_mm が空")));
+            }
+            let mut ci = 0;
+            while ci < centers.len() {
+              let center = int_at(&centers, ci);
+              let pair = arr_items(&nodes, center);
+              if node_kind(&nodes, center) != 5 || pair.len() != 2 {
+                type_problems.push("holes[].centers_mm の要素は [x, y] でなければならない");
+              } else {
+                let x_idx = int_at(&pair, 0);
+                let y_idx = int_at(&pair, 1);
+                if !is_num(&nodes, x_idx) || !is_num(&nodes, y_idx) {
+                  type_problems.push("holes[].centers_mm の座標は数値でなければならない");
+                } else if summary.has_envelope {
+                  let x = get_num(&nodes, x_idx);
+                  let y = get_num(&nodes, y_idx);
+                  if x < 0.0 || x > summary.env_x || y < 0.0 || y > summary.env_y {
+                    hole_problems.push(cat("holes ", cat(id.clone(), " の中心が envelope_mm の外にある")));
+                  } else {
+                    let mut edge = x;
+                    if summary.env_x - x < edge {
+                      edge = summary.env_x - x;
+                    }
+                    if y < edge {
+                      edge = y;
+                    }
+                    if summary.env_y - y < edge {
+                      edge = summary.env_y - y;
+                    }
+                    if edge - position_tol < edge_min {
+                      hole_problems.push(cat("holes ", cat(id.clone(), " の端距離（位置公差を引いた最悪値）が edge_distance_min_mm 未満")));
+                    }
+                    if diameter.present {
+                      let radius_max = (diameter.nominal + diameter.plus) / 2.0;
+                      if edge < radius_max + position_tol {
+                        hole_problems.push(cat("holes ", cat(id.clone(), " が板端を跨ぐ（最大半径＋位置公差が端距離を超える）")));
+                      }
+                    }
+                  }
+                }
+              }
+              ci = ci + 1;
+            }
+          }
+          summary.holes.push(Hole { id: id, center_count: center_count, diameter: diameter, position_tol: position_tol, edge_min: edge_min });
+        }
+        i = i + 1;
+      }
+    }
+  }
+
+  // clearance
+  let clearance_idx = field_idx(&nodes, root, "clearance");
+  let mut clearance_problems = empty_strings();
+  let mut has_keepout = false;
+  if clearance_idx >= 0 {
+    if node_kind(&nodes, clearance_idx) != 6 {
+      type_problems.push("clearance はオブジェクトでなければならない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("keepout_ref");
+      allowed.push("min_gap_mm");
+      check_unknown(&nodes, clearance_idx, &allowed, "clearance", &mut unknown_problems);
+      let keepout = expect_string(&nodes, clearance_idx, "keepout_ref", "clearance", &mut type_problems);
+      has_keepout = keepout != "";
+      let gap_idx = field_idx(&nodes, clearance_idx, "min_gap_mm");
+      if has_keepout && gap_idx < 0 {
+        clearance_problems.push("clearance.keepout_ref 指定時は clearance.min_gap_mm が必須");
+      }
+      if gap_idx >= 0 {
+        if is_num(&nodes, gap_idx) {
+          if get_num(&nodes, gap_idx) < 0.0 {
+            clearance_problems.push("clearance.min_gap_mm は非負でなければならない");
+          }
+        } else {
+          type_problems.push("clearance.min_gap_mm は数値でなければならない");
+        }
+      }
+    }
+  }
+
+  // manufacturing.rules
+  let mut rules_problems = empty_strings();
+  let mut has_rules = false;
+  if mfg_idx >= 0 && node_kind(&nodes, mfg_idx) == 6 {
+    let rules_idx = field_idx(&nodes, mfg_idx, "rules");
+    if rules_idx >= 0 {
+      has_rules = true;
+      if node_kind(&nodes, rules_idx) != 6 {
+        type_problems.push("manufacturing.rules はオブジェクトでなければならない");
+      } else {
+        let mut allowed = empty_strings();
+        allowed.push("bend_radius_min_mm");
+        allowed.push("bend_radius_min_vs_thickness");
+        allowed.push("hole_diameter_min_mm");
+        allowed.push("flange_min_mm");
+        allowed.push("wall_min_mm");
+        let keys = obj_keys(&nodes, rules_idx);
+        let mut ki = 0;
+        while ki < keys.len() {
+          match keys.get(ki) {
+            Some(k) => {
+              if !contains_str(&allowed, k.clone()) {
+                rules_problems.push(cat("manufacturing.rules に未知の規則キー ", k.clone()));
+              }
+            }
+            None => {}
+          }
+          ki = ki + 1;
+        }
+        let bend_idx = field_idx(&nodes, rules_idx, "bend_radius_min_mm");
+        if bend_idx >= 0 {
+          if is_num(&nodes, bend_idx) {
+            let bend = get_num(&nodes, bend_idx);
+            if bend <= 0.0 {
+              rules_problems.push("bend_radius_min_mm は正でなければならない");
+            } else if summary.thickness.present && bend < summary.thickness.nominal {
+              rules_problems.push("bend_radius_min_mm が板厚 nominal 未満（曲げ半径は板厚以上）");
+            }
+          } else {
+            type_problems.push("manufacturing.rules.bend_radius_min_mm は数値でなければならない");
+          }
+        }
+        let vs_idx = field_idx(&nodes, rules_idx, "bend_radius_min_vs_thickness");
+        if vs_idx >= 0 {
+          let vs = expect_string(&nodes, rules_idx, "bend_radius_min_vs_thickness", "manufacturing.rules", &mut type_problems);
+          if vs != ">= material.thickness" {
+            rules_problems.push(cat("bend_radius_min_vs_thickness は \">= material.thickness\" でなければならない: ", vs));
+          } else if bend_idx < 0 && !summary.thickness.present {
+            rules_problems.push("bend_radius_min_vs_thickness を照合する板厚が無い");
+          }
+        }
+        let hole_min_idx = field_idx(&nodes, rules_idx, "hole_diameter_min_mm");
+        if hole_min_idx >= 0 {
+          if is_num(&nodes, hole_min_idx) {
+            let hole_min = get_num(&nodes, hole_min_idx);
+            if hole_min <= 0.0 {
+              rules_problems.push("hole_diameter_min_mm は正でなければならない");
+            }
+            let mut hi2 = 0;
+            while hi2 < hole_dia_lowers.len() {
+              let lower = float_at(&hole_dia_lowers, hi2);
+              if lower < hole_min {
+                rules_problems.push("穴径の下限（nominal-tol_minus）が hole_diameter_min_mm 未満");
+              }
+              hi2 = hi2 + 1;
+            }
+          } else {
+            type_problems.push("manufacturing.rules.hole_diameter_min_mm は数値でなければならない");
+          }
+        }
+        let flange_idx = field_idx(&nodes, rules_idx, "flange_min_mm");
+        if flange_idx >= 0 {
+          if is_num(&nodes, flange_idx) {
+            if get_num(&nodes, flange_idx) <= 0.0 {
+              rules_problems.push("flange_min_mm は正でなければならない");
+            }
+          } else {
+            type_problems.push("manufacturing.rules.flange_min_mm は数値でなければならない");
+          }
+        }
+        let wall_idx = field_idx(&nodes, rules_idx, "wall_min_mm");
+        if wall_idx >= 0 {
+          if is_num(&nodes, wall_idx) {
+            if get_num(&nodes, wall_idx) <= 0.0 {
+              rules_problems.push("wall_min_mm は正でなければならない");
+            }
+          } else {
+            type_problems.push("manufacturing.rules.wall_min_mm は数値でなければならない");
+          }
+        }
+      }
+    }
+  }
+
+  // effects
+  let mut effect_problems = empty_strings();
+  let effects_idx = field_idx(&nodes, root, "effects");
+  summary.src_effects = effects_idx;
+  if effects_idx >= 0 {
+    if node_kind(&nodes, effects_idx) != 6 {
+      type_problems.push("effects はオブジェクトでなければならない");
+      effect_problems.push("効果未宣言（effects がオブジェクトでない）");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("reads");
+      allowed.push("writes");
+      allowed.push("network");
+      allowed.push("machine_send");
+      check_unknown(&nodes, effects_idx, &allowed, "effects", &mut unknown_problems);
+      let reads_idx = field_idx(&nodes, effects_idx, "reads");
+      if reads_idx < 0 {
+        effect_problems.push("効果未宣言（effects.reads が無い）");
+      } else if node_kind(&nodes, reads_idx) != 5 {
+        type_problems.push("effects.reads は配列でなければならない");
+      } else {
+        let items = arr_items(&nodes, reads_idx);
+        let mut i = 0;
+        while i < items.len() {
+          let item = int_at(&items, i);
+          if node_kind(&nodes, item) != 4 {
+            type_problems.push("effects.reads の要素は文字列でなければならない");
+          } else {
+            let r = get_str(&nodes, item);
+            if r == "" {
+              effect_problems.push("effects.reads に空の要素がある");
+            } else {
+              summary.reads.push(r);
+            }
+          }
+          i = i + 1;
+        }
+      }
+      let writes_idx = field_idx(&nodes, effects_idx, "writes");
+      if writes_idx < 0 {
+        effect_problems.push("効果未宣言（effects.writes が無い）");
+      } else if node_kind(&nodes, writes_idx) != 5 {
+        type_problems.push("effects.writes は配列でなければならない");
+      } else {
+        let items = arr_items(&nodes, writes_idx);
+        if items.len() == 0 {
+          effect_problems.push("効果未宣言（effects.writes が空）");
+        }
+        let mut i = 0;
+        while i < items.len() {
+          let item = int_at(&items, i);
+          if node_kind(&nodes, item) != 6 {
+            type_problems.push("effects.writes の要素はオブジェクトでなければならない");
+          } else {
+            let mut w_allowed = empty_strings();
+            w_allowed.push("format");
+            w_allowed.push("dir");
+            check_unknown(&nodes, item, &w_allowed, "effects.writes[]", &mut unknown_problems);
+            let format = expect_string(&nodes, item, "format", "effects.writes[]", &mut type_problems);
+            let dir = expect_string(&nodes, item, "dir", "effects.writes[]", &mut type_problems);
+            if format != "step" && format != "stl" && format != "dxf" {
+              effect_problems.push(cat("effects.writes の format が列挙外（step/stl/dxf）: ", format.clone()));
+            }
+            dir_problems(dir.clone(), &mut effect_problems);
+            summary.writes.push(WriteDecl { format: format, dir: dir });
+          }
+          i = i + 1;
+        }
+      }
+      let network_idx = field_idx(&nodes, effects_idx, "network");
+      if network_idx < 0 {
+        effect_problems.push("効果未宣言（effects.network が無い）");
+      } else {
+        summary.network = expect_string(&nodes, effects_idx, "network", "effects", &mut type_problems);
+        if summary.network == "" {
+          effect_problems.push("effects.network が空");
+        }
+      }
+      let machine_idx = field_idx(&nodes, effects_idx, "machine_send");
+      if machine_idx < 0 {
+        effect_problems.push("効果未宣言（effects.machine_send が無い）");
+      } else if node_kind(&nodes, machine_idx) != 1 {
+        type_problems.push("effects.machine_send は真偽でなければならない");
+      } else {
+        summary.machine_send = get_bool(&nodes, machine_idx);
+      }
+    }
+  } else {
+    effect_problems.push("効果未宣言（effects が無い）");
+  }
+
+  // 要求効果との静的照合
+  let mut req_problems = empty_strings();
+  let mut ri = 0;
+  while ri < req_reads.len() {
+    match req_reads.get(ri) {
+      Some(r) => {
+        if !contains_str(&summary.reads, r.clone()) {
+          req_problems.push(cat("要求された読み取り効果が宣言に無い: ", r.clone()));
+        }
+      }
+      None => {}
+    }
+    ri = ri + 1;
+  }
+  let mut write_formats = empty_strings();
+  let mut wi = 0;
+  while wi < summary.writes.len() {
+    match summary.writes.get(wi) {
+      Some(w) => {
+        write_formats.push(w.format.clone());
+      }
+      None => {}
+    }
+    wi = wi + 1;
+  }
+  let mut rwi = 0;
+  while rwi < req_writes.len() {
+    match req_writes.get(rwi) {
+      Some(r) => {
+        if !contains_str(&write_formats, r.clone()) {
+          req_problems.push(cat("要求された書き出し効果が宣言に無い: ", r.clone()));
+        }
+      }
+      None => {}
+    }
+    rwi = rwi + 1;
+  }
+
+  // mass / volume の上限宣言
+  let mass_idx = field_idx(&nodes, root, "mass_max_g");
+  let mut has_mass_max = false;
+  let mut mass_problems = empty_strings();
+  if mass_idx >= 0 {
+    if is_num(&nodes, mass_idx) {
+      has_mass_max = true;
+      if get_num(&nodes, mass_idx) <= 0.0 {
+        mass_problems.push("mass_max_g は正でなければならない");
+      }
+    } else {
+      type_problems.push("mass_max_g は数値でなければならない");
+    }
+  }
+  let volume_idx = field_idx(&nodes, root, "volume_max_cm3");
+  let mut has_volume_max = false;
+  let mut volume_problems = empty_strings();
+  if volume_idx >= 0 {
+    if is_num(&nodes, volume_idx) {
+      has_volume_max = true;
+      if get_num(&nodes, volume_idx) <= 0.0 {
+        volume_problems.push("volume_max_cm3 は正でなければならない");
+      }
+    } else {
+      type_problems.push("volume_max_cm3 は数値でなければならない");
+    }
+  }
+
+  // --- 検査結果の確定 ---
+  finish_check(&mut checks, "required_fields", "stage1", &required_problems, "必須項目がそろっている");
+  finish_check(&mut checks, "unknown_fields", "stage1", &unknown_problems, "未知の項目は無い");
+  finish_check(&mut checks, "types", "stage1", &type_problems, "型が仕様どおり");
+  if units_idx < 0 {
+    add_check(&mut checks, "units", "fail", "stage1", "units が無いため単位を確認できない");
+  } else {
+    finish_check(&mut checks, "units", "stage1", &unit_problems, "単位は length=mm/mass=g/density=g/cm3/volume=cm3");
+  }
+  finish_check(&mut checks, "material", "stage1", &material_problems, "材料が指定されている");
+  finish_check(&mut checks, "tolerance", "stage1", &tol_all_problems, "公差に矛盾は無い");
+  finish_check(&mut checks, "dimensions", "stage1", &dim_problems, "寸法一覧に問題は無い");
+  if holes_idx < 0 {
+    add_check(&mut checks, "holes", "unverified", "optional", "holes 未指定のため穴の検査は未検証");
+  } else {
+    finish_check(&mut checks, "holes", "stage1", &hole_problems, "穴の位置・端距離に問題は無い");
+  }
+  if clearance_idx < 0 {
+    add_check(&mut checks, "clearance", "unverified", "optional", "clearance 未指定のため干渉条件は未検証");
+  } else if clearance_problems.len() > 0 {
+    finish_check(&mut checks, "clearance", "stage1", &clearance_problems, "");
+  } else if !has_keepout {
+    add_check(&mut checks, "clearance", "unverified", "optional", "clearance.keepout_ref 未指定のため干渉条件は未検証");
+  } else {
+    add_check(&mut checks, "clearance", "pass", "stage1", "keepout と min_gap_mm が宣言されている");
+  }
+  if mfg_idx < 0 {
+    add_check(&mut checks, "manufacturing", "fail", "stage1", "manufacturing が無い");
+  } else {
+    finish_check(&mut checks, "manufacturing", "stage1", &mfg_problems, "工法が列挙内");
+  }
+  if !has_rules {
+    add_check(&mut checks, "manufacturing_rules", "unverified", "optional", "manufacturing.rules 未指定のため製造規則の検査は未検証");
+  } else {
+    finish_check(&mut checks, "manufacturing_rules", "stage1", &rules_problems, "製造規則の関係制約に違反は無い");
+  }
+  finish_check(&mut checks, "effects", "stage1", &effect_problems, "効果が宣言されている");
+  finish_check(&mut checks, "required_effects", "stage1", &req_problems, "要求効果はすべて宣言されている");
+  if summary.machine_send {
+    add_check(&mut checks, "effects_approval", "unverified", "conformance", "machine_send=true は人間の承認境界が要るため未検証");
+  } else if summary.network != "" && summary.network != "none" {
+    add_check(&mut checks, "effects_approval", "unverified", "conformance", "network!=none は段1では実行時の通信制限を検証できないため未検証");
+  } else {
+    add_check(&mut checks, "effects_approval", "pass", "conformance", "承認境界を要する効果は宣言されていない");
+  }
+  if mass_problems.len() > 0 {
+    finish_check(&mut checks, "mass", "stage1", &mass_problems, "");
+  } else if !summary.has_density && !has_mass_max {
+    add_check(&mut checks, "mass", "unverified", "optional", "density/mass_max_g 未指定のため質量検査は未検証");
+  } else if !summary.has_density || !has_mass_max {
+    add_check(&mut checks, "mass", "unverified", "conformance", "density と mass_max_g の一方しか無いため質量の上限照合は未検証");
+  } else {
+    add_check(&mut checks, "mass", "unverified", "conformance", "質量の実測照合は幾何生成（段2）が必要なため未検証");
+  }
+  if volume_problems.len() > 0 {
+    finish_check(&mut checks, "volume", "stage1", &volume_problems, "");
+  } else if !has_volume_max {
+    add_check(&mut checks, "volume", "unverified", "optional", "volume_max_cm3 未指定のため体積の上限照合は未検証");
+  } else {
+    add_check(&mut checks, "volume", "unverified", "conformance", "体積の実測照合は幾何生成（段2）が必要なため未検証");
+  }
+  if has_keepout {
+    add_check(&mut checks, "interference", "unverified", "conformance", "keepout との干渉の実照合は幾何生成（段3）が必要なため未検証");
+  } else {
+    add_check(&mut checks, "interference", "unverified", "optional", "keepout 未指定のため干渉検査は未検証");
+  }
+  add_check(&mut checks, "geometry_conformance", "unverified", "conformance", "外形・穴・板厚の実測照合と書き出し往復検査は段2以降のため未検証");
+
+  // --- 判定（ADR 決定3） ---
+  let mut any_fail = false;
+  let mut stage1_fail = false;
+  let mut stage1_unverified = false;
+  let mut overall_unverified = false;
+  let mut ci = 0;
+  while ci < checks.len() {
+    match checks.get(ci) {
+      Some(c) => {
+        if c.status == "fail" {
+          any_fail = true;
+          if c.scope == "stage1" {
+            stage1_fail = true;
+          }
+        }
+        if c.status == "unverified" {
+          if c.scope == "stage1" {
+            stage1_unverified = true;
+          }
+          if c.scope != "optional" {
+            overall_unverified = true;
+          }
+        }
+      }
+      None => {}
+    }
+    ci = ci + 1;
+  }
+  let mut stage1 = "pass";
+  if stage1_fail {
+    stage1 = "fail";
+  } else if stage1_unverified {
+    stage1 = "unverified";
+  }
+  let mut overall = "pass";
+  if any_fail {
+    overall = "fail";
+  } else if overall_unverified {
+    overall = "unverified";
+  }
+  let conformance = overall.clone();
+  let mut conformance_reason = "幾何の実測照合（段2以降）が未検証のため、成果物が仕様に適合するとは言えない";
+  if overall == "fail" {
+    conformance_reason = "不合格の検査があるため適合しない";
+  } else if overall == "pass" {
+    conformance_reason = "すべての必須検査が合格";
+  }
+  let mut code = 0;
+  if overall == "fail" {
+    code = 1;
+  }
+  let json_text = build_output(&summary, &nodes, &checks, stage1, overall, conformance, conformance_reason);
+  return Output { json: json_text, code: code };
+}
+
+pub fn main() -> Int
+  intent "仕様 JSON ファイルを検査し、結果 JSON を標準出力へ出して終了コードで合否を返す"
+  requires none
+  ensures none
+  effects console, env, fs.read, process
+{
+  let args = env.args();
+  if args.len() == 0 {
+    let out = simple_output("usage", "使い方: checker <仕様JSON> [--require-read <対象名>] [--require-write <形式名>]");
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  let mut path = "";
+  match args.get(0) {
+    Some(a) => {
+      path = a.clone();
+    }
+    None => {}
+  }
+  let mut req_reads = empty_strings();
+  let mut req_writes = empty_strings();
+  let mut usage_problem = "";
+  let mut i = 1;
+  while i < args.len() {
+    let mut flag = "";
+    match args.get(i) {
+      Some(a) => {
+        flag = a.clone();
+      }
+      None => {}
+    }
+    if flag == "--require-read" || flag == "--require-write" {
+      if i + 1 >= args.len() {
+        usage_problem = cat(flag.clone(), " には値が必要");
+        i = args.len();
+      } else {
+        let mut value = "";
+        match args.get(i + 1) {
+          Some(v) => {
+            value = v.clone();
+          }
+          None => {}
+        }
+        if flag == "--require-read" {
+          req_reads.push(value);
+        } else {
+          req_writes.push(value);
+        }
+        i = i + 2;
+      }
+    } else {
+      usage_problem = cat("未知の引数: ", flag);
+      i = args.len();
+    }
+  }
+  if usage_problem != "" {
+    let out = simple_output("usage", usage_problem);
+    console.log(&out.json);
+    process.exit(out.code);
+    return out.code;
+  }
+  match fs.read(&Path.new(&path)) {
+    Ok(text) => {
+      match json.parse(&text.as_bytes()) {
+        Ok(value) => {
+          let nodes = value.nodes();
+          let out = evaluate(&nodes, value.root(), &req_reads, &req_writes);
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+        Err(_) => {
+          let out = simple_output("json_parse", cat("JSONとして読めない: ", path));
+          console.log(&out.json);
+          process.exit(out.code);
+          return out.code;
+        }
+      }
+    }
+    Err(_) => {
+      let out = simple_output("json_parse", cat("仕様ファイルを読めない: ", path));
+      console.log(&out.json);
+      process.exit(out.code);
+      return out.code;
+    }
+  }
+  return 1;
+}
