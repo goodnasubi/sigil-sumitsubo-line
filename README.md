@@ -3,8 +3,8 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、段5小段5b（材料カタログと
-K係数表）まで進んでいます。設計仕様の
+（出所証明とレビュー画面）が完了し、段5小段5c（アセンブリ仕様と
+部品間干渉）まで進んでいます。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
 生成し、書き出した STEP を読み戻して
@@ -48,22 +48,22 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a・5b完了、5c〜5f未実装）** |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI 検討 | **進行中（5a〜5c完了、5d〜5f未実装）** |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了、段5進行中（5a・5b完了、5c〜5f未実装）。部品型判別子
+**段4完了、段5進行中（5a〜5c完了、5d〜5f未実装）。部品型判別子
 `part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
 板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
 DXF輪郭の書き出しに加えて、版付き材料カタログ（`materials/catalog.json`）
 の参照（密度とK係数表）と、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
-段5の残り（アセンブリと部品間干渉検査、幾何公差、
-STEP AP242 の PMI、フランジ／シャフト）は未実装です。**
+段5の残り（幾何公差、STEP AP242 の PMI、フランジ／シャフト）は
+未実装です。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -105,12 +105,34 @@ keepout箱との交差体積・最小距離、最小穴径・最小フランジ�
 表の範囲外の場合はK・DXFを未検証と表示し、DXFを書き出しません。
 カタログ初期値の出典は捏造せず「出典なし」と明記しています。
 
+段5cはアセンブリ仕様（`schema: sumitsubo-assembly-v1`、部品仕様と
+別ファイル。正常例は `examples/sensor_mount_assembly.json`）で、
+部品インスタンスごとに部品仕様参照（パス・名前・版・SHA-256）と配置
+（平行移動と軸＋角度の回転）を宣言し、全部品対（外部STEP keepout・
+keepout箱を含む）の干渉を実形状で判定します。規定は干渉なし＋最小すきま
+`min_gap_mm` 以上で、対ごとの上書きと接触許可対を明示宣言でき、
+許可なし接触（距離0・交差体積0）は不合格です。前段で外形箱により絞り
+（`--no-prune` で全対を詳細測定でき、結果が一致します）、詳細段で
+交差体積・最小距離・最近点を測り、対ごとに理由付き結果を返します。
+接触許可対は距離0を許すことを基本とし、最小接触面積・期待法線を
+宣言した場合は面積・向きまで検査します（ADR 0006 未決定事項5の決定、
+typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束（同軸・
+面接触）は配置ソルバでなく、宣言配置が満たすべき検査として宣言します。
+外部STEPはパスとSHA-256を書き、`effects.reads` への `external_step`
+宣言が必須で、未宣言読み取り・ハッシュ不一致は生成前に弾きます。
+部品仕様のハッシュ不一致も生成前に弾きます。判定は `judge.sigil`、
+測定は `worker.py`（build123d別プロセス）で、結果は `stage5c`／
+`overall`／`conformance` で出ます。部品単体の段2・段3適合は
+アセンブリ実行では再検証せず未検証と表示します。
+
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
 バックエンドの版（版固定した依存一式の導入版）・検査結果・生成物
 （STEP/STL/DXF）の SHA-256 をマニフェスト（正規化 JSON、時刻を含まない）に
 まとめ、forge-attest（goodnasubi/sigil-forge-attest）でマニフェストを
 成果物として署名・検証します。材料カタログ参照仕様ではカタログの
 SHA-256 と解決結果（密度・K係数・出典）もマニフェストに入ります。
+アセンブリ仕様では部品仕様と外部STEPのパス・SHA-256もマニフェストに
+入り、改変で検証が落ちます。
 検証は署名の検証に加えて、手元の仕様・
 検査結果・生成物・材料カタログを再計算してマニフェストと照合し、`pass`／`fail`／
 `unverified`（署名を検証できなかった。合格と偽らない）の3値で出します。
@@ -123,8 +145,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 
 ### まだできないこと
 
-- 段5の残り（5c〜5f）: 複数部品のアセンブリと
-  部品間干渉検査、幾何公差、STEP AP242 の PMI 書き出し、
+- 段5の残り（5d〜5f）: 幾何公差、STEP AP242 の PMI 書き出し、
   `round_flange`／`stepped_shaft`。実装はありません（
   [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
   [調査メモ](docs/stage5-research.md)があります）。
@@ -132,8 +153,8 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
   でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
   座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
   弾きます。
-- 自由形状の keepout（外部形状参照）。干渉検査の相手は仕様に書いた軸平行の箱
-  （`keepout_box_mm`）だけです。
+- 曲面どうしの接触面積の測定。接触面積は平面どうしの接触で測ります
+  （自由形状の外部STEP keepout 自体は段5cで使えます）。
 - 幾何公差（直角度・平行度など）の表し方と検査（ADR 0004 未決定事項3）。
 - 通信や製造機への直接送信を宣言した設計の実行。人間の承認境界はまだ無く、
   `effects.network` が `none` でない、または `effects.machine_send` が
@@ -175,6 +196,11 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5b.py
 # 材料カタログ参照の正常仕様（密度とDXF展開幅がカタログ値から計算される）
 python3 sumitsubo.py examples/mounting_bracket_catalog.json --python .venv/bin/python
 # カタログの場所は --materials で指定できる（既定は materials/catalog.json）
+# テスト（段5c: アセンブリ干渉4状態・接触許可・ハッシュ不一致・絞り込み一致・拘束違反）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5c.py
+# アセンブリの正常仕様（2部品＋keepout箱。参照パスは仕様ファイル基準）
+python3 sumitsubo.py examples/sensor_mount_assembly.json --python .venv/bin/python
+# --no-prune で前段の絞り込みをせず全対を詳細測定できる
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -202,7 +228,9 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
 `material_catalog`（参照仕様のみ。非参照は null）、生成ファイル一覧 `files`、
 検査一覧 `checks`（id／status／scope／measured／declared／reason）、
 段2・段3必須集合の判定 `stage2`／`stage3`、総合判定 `overall`、
-成果物適合判定 `conformance` が入ります。`examples/` には正常な板金ブラケット仕様
+成果物適合判定 `conformance` が入ります。アセンブリ仕様の出力には
+`stage5c` と対・拘束ごとの checks、アセンブリ測定の写し `assembly` が
+入ります（部品単体の適合は `part_conformance: "unverified"`）。`examples/` には正常な板金ブラケット仕様
 （`mounting_bracket.json`、角原点）、材料カタログ参照の正常仕様
 （`mounting_bracket_catalog.json`）、正常な平板パネル仕様
 （`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、

@@ -1571,6 +1571,775 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   return Output { json: json_text, code: code };
 }
 
+// --- 段5c: アセンブリ判定 ---
+// 測定（配置後の実形状どうしの交差体積・最小距離・最近点・平面接触面積と
+// 法線、拘束の測定値）は worker.py が行い、本プログラムがアセンブリ仕様の
+// 宣言（最小すきま・対ごとの上書き・接触許可対・拘束）と照合する。
+// 接触許可対の意味は ADR 0006 未決定事項5の決定（混合・明示任意）:
+// 距離0を許すことを基本とし、最小接触面積・期待法線を宣言した場合は
+// 面積・向きまで検査し、宣言しない場合は理由文に明示する。
+
+fn j_str_at(xs: &List<String>, i: Int) -> String
+  intent "文字列一覧の要素（範囲外は空）"
+  requires none
+  ensures none
+  effects none
+{
+  return match xs.get(i) {
+    Some(v) => v.clone(),
+    None => "",
+  };
+  return "";
+}
+
+fn j_contains_str(xs: &List<String>, s: String) -> Bool
+  intent "文字列一覧に含まれるか"
+  requires none
+  ensures none
+  effects none
+{
+  let mut i = 0;
+  while i < xs.len() {
+    if j_str_at(&xs, i) == s.clone() {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+fn j_sqrt(v: Float) -> Float
+  intent "平方根（Newton法）"
+  requires none
+  ensures none
+  effects none
+{
+  if v <= 0.0 {
+    return 0.0;
+  }
+  let mut x = v;
+  if x < 1.0 {
+    x = 1.0;
+  }
+  let mut i = 0;
+  while i < 60 {
+    x = 0.5 * (x + v / x);
+    i = i + 1;
+  }
+  return x;
+}
+
+fn j_cos_deg(deg: Float) -> Float
+  intent "cos（度。Taylor展開、0〜90度で使う）"
+  requires none
+  ensures none
+  effects none
+{
+  let rad = deg * 3.141592653589793 / 180.0;
+  let mut term = 1.0;
+  let mut sum = 1.0;
+  let mut n = 1;
+  while n <= 12 {
+    let nf = to_float(n);
+    term = 0.0 - term * rad * rad / ((2.0 * nf - 1.0) * (2.0 * nf));
+    sum = sum + term;
+    n = n + 1;
+  }
+  return sum;
+}
+
+fn j_pair_names(nodes: &List<JsonNode>, entry: Int) -> List<String>
+  intent "対の宣言（配列、または pair を持つオブジェクト）から2つの名前を読む"
+  requires none
+  ensures none
+  effects none
+{
+  let mut pair_idx = entry;
+  if node_kind(&nodes, entry) == 6 {
+    pair_idx = field_idx(&nodes, entry, "pair");
+  }
+  let items = arr_items(&nodes, pair_idx);
+  let mut names = empty_strings();
+  if items.len() != 2 {
+    return names;
+  }
+  names.push(get_str(&nodes, int_at(&items, 0)));
+  names.push(get_str(&nodes, int_at(&items, 1)));
+  return names;
+}
+
+fn j_same_pair(names: &List<String>, a: String, b: String) -> Bool
+  intent "対の宣言が順序によらず a/b と一致するか"
+  requires none
+  ensures none
+  effects none
+{
+  if names.len() != 2 {
+    return false;
+  }
+  let x = j_str_at(&names, 0);
+  let y = j_str_at(&names, 1);
+  return (x.clone() == a.clone() && y.clone() == b.clone()) || (x.clone() == b.clone() && y.clone() == a.clone());
+}
+
+fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
+  intent "アセンブリ仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
+  requires none
+  ensures none
+  effects none
+{
+  let mut b = empty_nodes_j();
+  let mut checks = empty_checks();
+
+  // 宣言されたインスタンス一覧（部品・外部STEP・keepout箱）
+  let mut instances = empty_strings();
+  let mut part_names = empty_strings();
+  let mut external_names = empty_strings();
+  let parts = arr_items(&sn, field_idx(&sn, sroot, "parts"));
+  let mut pi = 0;
+  while pi < parts.len() {
+    let instance = get_str(&sn, field_idx(&sn, int_at(&parts, pi), "instance"));
+    instances.push(instance.clone());
+    part_names.push(instance.clone());
+    pi = pi + 1;
+  }
+  let external = arr_items(&sn, field_idx(&sn, sroot, "external"));
+  let mut ei = 0;
+  while ei < external.len() {
+    let instance = get_str(&sn, field_idx(&sn, int_at(&external, ei), "instance"));
+    instances.push(instance.clone());
+    external_names.push(instance.clone());
+    ei = ei + 1;
+  }
+  let keepout_boxes = arr_items(&sn, field_idx(&sn, sroot, "keepout_boxes"));
+  let mut ki = 0;
+  while ki < keepout_boxes.len() {
+    let instance = get_str(&sn, field_idx(&sn, int_at(&keepout_boxes, ki), "instance"));
+    instances.push(instance.clone());
+    ki = ki + 1;
+  }
+
+  let meas_ok = get_bool(&mn, field_idx(&mn, mroot, "ok"));
+  let meas_instances = arr_items(&mn, field_idx(&mn, mroot, "instances"));
+
+  // --- 参照の照合（部品仕様・外部STEPのハッシュ等） ---
+  let mut refs_problem = "";
+  if !meas_ok {
+    refs_problem = "アセンブリ測定が得られていない";
+  } else if meas_instances.len() != instances.len() {
+    refs_problem = "測定結果のインスタンス数が宣言と一致しない";
+  } else {
+    let mut di = 0;
+    while di < parts.len() && refs_problem == "" {
+      let decl = int_at(&parts, di);
+      let instance = get_str(&sn, field_idx(&sn, decl, "instance"));
+      let decl_spec = field_idx(&sn, decl, "spec");
+      let mut found = -1;
+      let mut mi = 0;
+      while mi < meas_instances.len() {
+        let meas = int_at(&meas_instances, mi);
+        if get_str(&mn, field_idx(&mn, meas, "instance")) == instance.clone() {
+          found = meas;
+        }
+        mi = mi + 1;
+      }
+      if found < 0 {
+        refs_problem = cat("測定結果に部品インスタンスが無い: ", instance.clone());
+      } else {
+        let meas_spec = field_idx(&mn, found, "part_spec");
+        if node_kind(&mn, meas_spec) != 6
+          || get_str(&mn, field_idx(&mn, meas_spec, "path")) != get_str(&sn, field_idx(&sn, decl_spec, "path"))
+          || get_str(&mn, field_idx(&mn, meas_spec, "name")) != get_str(&sn, field_idx(&sn, decl_spec, "name"))
+          || get_str(&mn, field_idx(&mn, meas_spec, "version")) != get_str(&sn, field_idx(&sn, decl_spec, "version"))
+          || get_str(&mn, field_idx(&mn, meas_spec, "sha256")) != get_str(&sn, field_idx(&sn, decl_spec, "sha256")) {
+          refs_problem = cat("部品仕様参照（パス・名前・版・SHA-256）が測定結果と一致しない: ", instance.clone());
+        }
+      }
+      di = di + 1;
+    }
+    let mut xi = 0;
+    while xi < external.len() && refs_problem == "" {
+      let decl = int_at(&external, xi);
+      let instance = get_str(&sn, field_idx(&sn, decl, "instance"));
+      let decl_step = field_idx(&sn, decl, "step");
+      let mut found = -1;
+      let mut mi = 0;
+      while mi < meas_instances.len() {
+        let meas = int_at(&meas_instances, mi);
+        if get_str(&mn, field_idx(&mn, meas, "instance")) == instance.clone() {
+          found = meas;
+        }
+        mi = mi + 1;
+      }
+      if found < 0 {
+        refs_problem = cat("測定結果に外部STEPインスタンスが無い: ", instance.clone());
+      } else {
+        let meas_step = field_idx(&mn, found, "external_step");
+        if node_kind(&mn, meas_step) != 6
+          || get_str(&mn, field_idx(&mn, meas_step, "path")) != get_str(&sn, field_idx(&sn, decl_step, "path"))
+          || get_str(&mn, field_idx(&mn, meas_step, "sha256")) != get_str(&sn, field_idx(&sn, decl_step, "sha256")) {
+          refs_problem = cat("外部STEP参照（パス・SHA-256）が測定結果と一致しない: ", instance.clone());
+        }
+      }
+      xi = xi + 1;
+    }
+  }
+  let mut refs_measured = b_null(&mut b);
+  if field_idx(&mn, mroot, "instances") >= 0 {
+    refs_measured = copy_node(&mut b, &mn, field_idx(&mn, mroot, "instances"));
+  }
+  let mut refs_declared_items = empty_ints();
+  if field_idx(&sn, sroot, "parts") >= 0 {
+    refs_declared_items.push(copy_node(&mut b, &sn, field_idx(&sn, sroot, "parts")));
+  }
+  if field_idx(&sn, sroot, "external") >= 0 {
+    refs_declared_items.push(copy_node(&mut b, &sn, field_idx(&sn, sroot, "external")));
+  }
+  let refs_declared = b_arr(&mut b, refs_declared_items);
+  if refs_problem == "" {
+    add_jcheck(&mut checks, "assembly_refs", "pass", "stage5c", "部品仕様と外部STEPの参照（パス・名前・版・SHA-256）が測定結果と一致する", refs_measured, refs_declared);
+  } else {
+    add_jcheck(&mut checks, "assembly_refs", "fail", "stage5c", refs_problem.clone(), refs_measured, refs_declared);
+  }
+
+  // --- 往復検査（アセンブリSTEPの読み戻し） ---
+  let generated = field_idx(&mn, mroot, "generated");
+  let readback = field_idx(&mn, mroot, "readback");
+  let has_readback = meas_ok && node_kind(&mn, readback) == 6;
+  let effects_idx = field_idx(&sn, sroot, "effects");
+  let write_items = arr_items(&sn, field_idx(&sn, effects_idx, "writes"));
+  let mut step_declared = false;
+  let mut wi = 0;
+  while wi < write_items.len() {
+    if get_str(&sn, field_idx(&sn, int_at(&write_items, wi), "format")) == "step" {
+      step_declared = true;
+    }
+    wi = wi + 1;
+  }
+  let mut rt_measured = b_null(&mut b);
+  if has_readback {
+    rt_measured = copy_node(&mut b, &mn, readback);
+  }
+  let mut rt_declared = b_null(&mut b);
+  if node_kind(&mn, generated) == 6 {
+    rt_declared = copy_node(&mut b, &mn, generated);
+  }
+  if !step_declared {
+    add_jcheck(&mut checks, "assembly_roundtrip", "unverified", "stage5c", "STEP書き出しが宣言されていないため読み戻し照合は未検証", rt_measured, rt_declared);
+  } else if !has_readback {
+    add_jcheck(&mut checks, "assembly_roundtrip", "fail", "stage5c", "アセンブリSTEPの読み戻し測定が得られていない", rt_measured, rt_declared);
+  } else {
+    let mut same = get_bool(&mn, field_idx(&mn, readback, "is_valid")) && num_field(&mn, readback, "solid_count") >= 1.0;
+    let gen_bbox = field_idx(&mn, generated, "bbox_size_mm");
+    let rb_bbox = field_idx(&mn, readback, "bbox_size_mm");
+    let mut axis = 0;
+    while axis < 3 {
+      if fabs(arr_num(&mn, rb_bbox, axis) - arr_num(&mn, gen_bbox, axis)) > 0.001 {
+        same = false;
+      }
+      axis = axis + 1;
+    }
+    if fabs(num_field(&mn, readback, "volume_mm3") - num_field(&mn, generated, "volume_mm3")) > 0.001 {
+      same = false;
+    }
+    // 部品・外部STEPの名前が読み戻しにそろうか（keepout箱は含めない）
+    let children = arr_items(&mn, field_idx(&mn, readback, "children"));
+    let mut child_names = empty_strings();
+    let mut chi = 0;
+    while chi < children.len() {
+      child_names.push(get_str(&mn, int_at(&children, chi)));
+      chi = chi + 1;
+    }
+    if child_names.len() != part_names.len() + external_names.len() {
+      same = false;
+    }
+    let mut ni = 0;
+    while ni < part_names.len() {
+      if !j_contains_str(&child_names, j_str_at(&part_names, ni)) {
+        same = false;
+      }
+      ni = ni + 1;
+    }
+    let mut ni2 = 0;
+    while ni2 < external_names.len() {
+      if !j_contains_str(&child_names, j_str_at(&external_names, ni2)) {
+        same = false;
+      }
+      ni2 = ni2 + 1;
+    }
+    if same {
+      add_jcheck(&mut checks, "assembly_roundtrip", "pass", "stage5c", "書き出したアセンブリSTEPを読み戻した外形・体積・部品名が生成時と一致する", rt_measured, rt_declared);
+    } else {
+      add_jcheck(&mut checks, "assembly_roundtrip", "fail", "stage5c", "読み戻したアセンブリの外形・体積・部品名が生成時と一致しない", rt_measured, rt_declared);
+    }
+  }
+
+  // --- 部品間干渉（全部品対、最初の1件で止めない） ---
+  let interference = field_idx(&sn, sroot, "interference");
+  let base_gap = num_field(&sn, interference, "min_gap_mm");
+  let contacts = arr_items(&sn, field_idx(&sn, interference, "contact_allowed"));
+  let overrides = arr_items(&sn, field_idx(&sn, interference, "pair_overrides"));
+  let meas_pairs = arr_items(&mn, field_idx(&mn, mroot, "pairs"));
+  let mut ai = 0;
+  while ai < instances.len() {
+    let mut bi = ai + 1;
+    while bi < instances.len() {
+      let name_a = j_str_at(&instances, ai);
+      let name_b = j_str_at(&instances, bi);
+      // 要求すきま・接触許可・上書きを宣言から求める
+      let mut required = base_gap;
+      let mut contact_entry = -1;
+      let mut contact_first = "";
+      let mut ci = 0;
+      while ci < contacts.len() {
+        let entry = int_at(&contacts, ci);
+        let names = j_pair_names(&sn, entry);
+        if j_same_pair(&names, name_a.clone(), name_b.clone()) {
+          contact_entry = entry;
+          contact_first = j_str_at(&names, 0);
+        }
+        ci = ci + 1;
+      }
+      let mut oi = 0;
+      while oi < overrides.len() {
+        let entry = int_at(&overrides, oi);
+        let names = j_pair_names(&sn, entry);
+        if j_same_pair(&names, name_a.clone(), name_b.clone()) {
+          required = num_field(&sn, entry, "min_gap_mm");
+        }
+        oi = oi + 1;
+      }
+      let contact_allowed = contact_entry >= 0;
+      if contact_allowed {
+        required = 0.0;
+      }
+      let mut area_declared = false;
+      let mut min_area = 0.0;
+      let mut normal_declared = false;
+      let mut normal_tol = 0.0;
+      if contact_allowed && node_kind(&sn, contact_entry) == 6 {
+        let area_idx = field_idx(&sn, contact_entry, "min_contact_area_mm2");
+        if is_num(&sn, area_idx) {
+          area_declared = true;
+          min_area = get_num(&sn, area_idx);
+        }
+        if field_idx(&sn, contact_entry, "contact_normal") >= 0 {
+          normal_declared = true;
+          normal_tol = num_field(&sn, contact_entry, "contact_normal_tol_deg");
+        }
+      }
+      // 測定対を探す
+      let mut meas = -1;
+      let mut mi = 0;
+      while mi < meas_pairs.len() {
+        let candidate = int_at(&meas_pairs, mi);
+        let ma = get_str(&mn, field_idx(&mn, candidate, "a"));
+        let mb = get_str(&mn, field_idx(&mn, candidate, "b"));
+        if (ma.clone() == name_a.clone() && mb.clone() == name_b.clone()) || (ma.clone() == name_b.clone() && mb.clone() == name_a.clone()) {
+          meas = candidate;
+        }
+        mi = mi + 1;
+      }
+      let check_id = cat3("interference:", name_a.clone(), cat(":", name_b.clone()));
+      // 宣言側の出力
+      let mut pair_items = empty_ints();
+      pair_items.push(b_str(&mut b, name_a.clone()));
+      pair_items.push(b_str(&mut b, name_b.clone()));
+      let pair_node = b_arr(&mut b, pair_items);
+      let gap_node = b_num(&mut b, required);
+      let allowed_node = b_bool(&mut b, contact_allowed);
+      let mut declared_fields = empty_fields();
+      declared_fields.push(JsonField.new("pair", pair_node));
+      declared_fields.push(JsonField.new("min_gap_mm", gap_node));
+      declared_fields.push(JsonField.new("contact_allowed", allowed_node));
+      if area_declared {
+        declared_fields.push(JsonField.new("min_contact_area_mm2", b_num(&mut b, min_area)));
+      }
+      if normal_declared {
+        let normal_copy = copy_node(&mut b, &sn, field_idx(&sn, contact_entry, "contact_normal"));
+        declared_fields.push(JsonField.new("contact_normal", normal_copy));
+        declared_fields.push(JsonField.new("contact_normal_tol_deg", b_num(&mut b, normal_tol)));
+      }
+      let declared_node = b_obj(&mut b, declared_fields);
+      if meas < 0 || !meas_ok {
+        let measured_node = b_null(&mut b);
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "この対の干渉測定が得られていない", measured_node, declared_node);
+      } else {
+        let pruned = get_bool(&mn, field_idx(&mn, meas, "pruned_by_aabb"));
+        let aabb_gap = num_field(&mn, meas, "aabb_gap_mm");
+        let vol_idx = field_idx(&mn, meas, "intersection_volume_mm3");
+        let dist_idx = field_idx(&mn, meas, "min_distance_mm");
+        let volume = get_num(&mn, vol_idx);
+        let distance = get_num(&mn, dist_idx);
+        let area = num_field(&mn, meas, "contact_area_mm2");
+        let mut pair_state = "clear";
+        let mut status = "pass";
+        let mut reason = "";
+        if pruned {
+          if aabb_gap < required - eps() {
+            pair_state = "gap_short";
+            status = "fail";
+            reason = "前段で外された対の外形箱の間隔が要求すきま未満である（絞り込みの前提と矛盾）";
+          } else if area_declared || normal_declared {
+            pair_state = "clear";
+            status = "fail";
+            reason = "最小接触面積・期待法線が宣言されているのに接触していない（離れている）";
+          } else {
+            pair_state = "clear";
+            status = "pass";
+            reason = "膨らませた外形箱が重ならず、実形状でも要求すきま以上離れている（前段で絞り込み）";
+            if contact_allowed {
+              reason = "接触許可対で、離れているため干渉はない。接触面の向き・面積は未宣言のため検査していない";
+            }
+          }
+        } else if !is_num(&mn, vol_idx) || !is_num(&mn, dist_idx) {
+          pair_state = "unverified";
+          status = "unverified";
+          reason = "交差体積・最小距離の測定値が無いため判定できない";
+        } else if volume > 0.000001 {
+          pair_state = "interfere";
+          status = "fail";
+          reason = "実形状が干渉している（交差体積が正）";
+        } else if distance <= eps() {
+          pair_state = "touch";
+          if !contact_allowed {
+            status = "fail";
+            reason = "許可されていない接触（距離0・交差体積0）である";
+          } else if area_declared && area < min_area - 0.000001 {
+            status = "fail";
+            reason = "平面接触面積が宣言した最小接触面積未満である";
+          } else if normal_declared && node_kind(&mn, field_idx(&mn, meas, "contact_normal")) != 5 {
+            status = "fail";
+            reason = "期待法線が宣言されているのに平面接触の法線を測定できていない";
+          } else if normal_declared {
+            // 法線は測定対の a 側。宣言の対の先頭と向きをそろえる。
+            let meas_a = get_str(&mn, field_idx(&mn, meas, "a"));
+            let mut sign = 1.0;
+            if meas_a != contact_first.clone() {
+              sign = 0.0 - 1.0;
+            }
+            let decl_normal = field_idx(&sn, contact_entry, "contact_normal");
+            let meas_normal = field_idx(&mn, meas, "contact_normal");
+            let mut dot = 0.0;
+            let mut decl_sq = 0.0;
+            let mut axis = 0;
+            while axis < 3 {
+              let dv = arr_num(&sn, decl_normal, axis);
+              let mv = sign * arr_num(&mn, meas_normal, axis);
+              dot = dot + dv * mv;
+              decl_sq = decl_sq + dv * dv;
+              axis = axis + 1;
+            }
+            let mut cosang = 0.0 - 1.0;
+            if decl_sq > 0.0 {
+              cosang = dot / j_sqrt(decl_sq);
+            }
+            if decl_sq <= 0.0 {
+              status = "fail";
+              reason = "宣言した期待法線が零ベクトルである";
+            } else if cosang < j_cos_deg(normal_tol) - 0.000001 {
+              status = "fail";
+              reason = "接触面の法線が宣言した期待法線と許容角度を超えてずれている";
+            } else {
+              status = "pass";
+              reason = "接触許可対で、宣言した最小接触面積・期待法線を満たして接触している";
+            }
+          } else if area_declared {
+            status = "pass";
+            reason = "接触許可対で、宣言した最小接触面積を満たして接触している。接触面の向きは未宣言のため検査していない";
+          } else {
+            status = "pass";
+            reason = "接触許可対で接触している（距離0・交差体積0）。接触面の向き・面積は未宣言のため検査していない";
+          }
+        } else if distance < required - eps() {
+          pair_state = "gap_short";
+          status = "fail";
+          reason = "最小距離が要求すきま（最小すきま、または対ごとの上書き）未満である";
+        } else if area_declared || normal_declared {
+          pair_state = "clear";
+          status = "fail";
+          reason = "最小接触面積・期待法線が宣言されているのに接触していない（離れている）";
+        } else {
+          pair_state = "clear";
+          status = "pass";
+          reason = "干渉せず、最小距離が要求すきま以上である";
+          if contact_allowed {
+            reason = "接触許可対で、離れているため干渉はない。接触面の向き・面積は未宣言のため検査していない";
+          }
+        }
+        // 測定側の出力（状態つき）
+        let mut measured_fields = empty_fields();
+        measured_fields.push(JsonField.new("state", b_str(&mut b, pair_state.clone())));
+        measured_fields.push(JsonField.new("a", b_str(&mut b, get_str(&mn, field_idx(&mn, meas, "a")))));
+        measured_fields.push(JsonField.new("b", b_str(&mut b, get_str(&mn, field_idx(&mn, meas, "b")))));
+        measured_fields.push(JsonField.new("pruned_by_aabb", b_bool(&mut b, pruned)));
+        measured_fields.push(JsonField.new("aabb_gap_mm", b_num(&mut b, aabb_gap)));
+        if is_num(&mn, vol_idx) {
+          measured_fields.push(JsonField.new("intersection_volume_mm3", b_num(&mut b, volume)));
+        } else {
+          measured_fields.push(JsonField.new("intersection_volume_mm3", b_null(&mut b)));
+        }
+        if is_num(&mn, dist_idx) {
+          measured_fields.push(JsonField.new("min_distance_mm", b_num(&mut b, distance)));
+        } else {
+          measured_fields.push(JsonField.new("min_distance_mm", b_null(&mut b)));
+        }
+        if field_idx(&mn, meas, "closest_points_mm") >= 0 {
+          let closest_copy = copy_node(&mut b, &mn, field_idx(&mn, meas, "closest_points_mm"));
+          measured_fields.push(JsonField.new("closest_points_mm", closest_copy));
+        }
+        if is_num(&mn, field_idx(&mn, meas, "contact_area_mm2")) {
+          measured_fields.push(JsonField.new("contact_area_mm2", b_num(&mut b, area)));
+        } else {
+          measured_fields.push(JsonField.new("contact_area_mm2", b_null(&mut b)));
+        }
+        if field_idx(&mn, meas, "contact_normal") >= 0 {
+          let normal_copy = copy_node(&mut b, &mn, field_idx(&mn, meas, "contact_normal"));
+          measured_fields.push(JsonField.new("contact_normal", normal_copy));
+        }
+        let measured_node = b_obj(&mut b, measured_fields);
+        add_jcheck(&mut checks, check_id.clone(), status.clone(), "stage5c", reason.clone(), measured_node, declared_node);
+      }
+      bi = bi + 1;
+    }
+    ai = ai + 1;
+  }
+
+  // --- 拘束（宣言配置が満たすべき検査） ---
+  let constraints = arr_items(&sn, field_idx(&sn, sroot, "constraints"));
+  let meas_constraints = arr_items(&mn, field_idx(&mn, mroot, "constraints"));
+  if constraints.len() == 0 {
+    let measured_node = b_null(&mut b);
+    let declared_node = b_null(&mut b);
+    add_jcheck(&mut checks, "assembly_constraints", "unverified", "optional", "拘束は宣言されていないため拘束検査は未検証", measured_node, declared_node);
+  }
+  let mut cni = 0;
+  while cni < constraints.len() {
+    let decl = int_at(&constraints, cni);
+    let cid = get_str(&sn, field_idx(&sn, decl, "id"));
+    let kind = get_str(&sn, field_idx(&sn, decl, "kind"));
+    let mut meas = -1;
+    let mut mi = 0;
+    while mi < meas_constraints.len() {
+      let candidate = int_at(&meas_constraints, mi);
+      if get_str(&mn, field_idx(&mn, candidate, "id")) == cid.clone() {
+        meas = candidate;
+      }
+      mi = mi + 1;
+    }
+    let check_id = cat("constraint:", cid.clone());
+    let declared_node = copy_node(&mut b, &sn, decl);
+    if meas < 0 || !meas_ok {
+      let measured_node = b_null(&mut b);
+      add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "この拘束の測定が得られていない", measured_node, declared_node);
+    } else if get_str(&mn, field_idx(&mn, meas, "kind")) != kind.clone() {
+      let measured_node = copy_node(&mut b, &mn, meas);
+      add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "拘束の測定結果の kind が宣言と一致しない", measured_node, declared_node);
+    } else if kind == "face_contact" {
+      let measured_node = copy_node(&mut b, &mn, meas);
+      let tol = num_field(&sn, decl, "tol_mm");
+      let volume = num_field(&mn, meas, "intersection_volume_mm3");
+      let distance = num_field(&mn, meas, "min_distance_mm");
+      let area = num_field(&mn, meas, "contact_area_mm2");
+      let decl_a = get_str(&sn, field_idx(&sn, decl, "a"));
+      let decl_b = get_str(&sn, field_idx(&sn, decl, "b"));
+      let meas_a = get_str(&mn, field_idx(&mn, meas, "a"));
+      let meas_b = get_str(&mn, field_idx(&mn, meas, "b"));
+      if meas_a.clone() != decl_a.clone() || meas_b.clone() != decl_b.clone() {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "面接触拘束の測定対象が宣言と一致しない", measured_node, declared_node);
+      } else if volume > 0.000001 {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "面接触拘束の相手と干渉している（交差体積が正）", measured_node, declared_node);
+      } else if distance > tol + eps() {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "面接触拘束の距離が許容差を超えている（接触していない）", measured_node, declared_node);
+      } else if area <= 0.000001 {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "向かい合う平面の重なりが無く、面接触になっていない（点・辺での近接、または面がずれている）", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "宣言配置が面接触拘束を満たす（距離が許容差内、向かい合う平面の重なりあり）", measured_node, declared_node);
+      }
+    } else if kind == "coaxial" {
+      let measured_node = copy_node(&mut b, &mn, meas);
+      let tol = num_field(&sn, decl, "tol_mm");
+      let tol_deg = num_field(&sn, decl, "tol_deg");
+      let dist_idx = field_idx(&mn, meas, "axis_distance_mm");
+      let angle_idx = field_idx(&mn, meas, "axis_angle_deg");
+      let mut target_match = true;
+      let mut side = 0;
+      while side < 2 {
+        let mut side_key = "a";
+        if side == 1 {
+          side_key = "b";
+        }
+        let decl_side = field_idx(&sn, decl, side_key.clone());
+        let meas_side = field_idx(&mn, meas, side_key.clone());
+        if get_str(&mn, field_idx(&mn, meas_side, "instance")) != get_str(&sn, field_idx(&sn, decl_side, "instance")) {
+          target_match = false;
+        }
+        let decl_center = field_idx(&sn, decl_side, "center_mm");
+        let meas_center = field_idx(&mn, meas_side, "center_mm");
+        if fabs(arr_num(&mn, meas_center, 0) - arr_num(&sn, decl_center, 0)) > eps() || fabs(arr_num(&mn, meas_center, 1) - arr_num(&sn, decl_center, 1)) > eps() {
+          target_match = false;
+        }
+        side = side + 1;
+      }
+      if !target_match {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "同軸拘束の測定対象（インスタンス・穴中心）が宣言と一致しない", measured_node, declared_node);
+      } else if !is_num(&mn, dist_idx) || !is_num(&mn, angle_idx) {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "同軸拘束の穴軸を測定できていない（宣言した穴中心に対応する円筒面が無い）", measured_node, declared_node);
+      } else if get_num(&mn, dist_idx) > tol + eps() || get_num(&mn, angle_idx) > tol_deg + 0.000001 {
+        add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "同軸拘束の軸距離・軸角度が許容差を超えている", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "宣言配置が同軸拘束を満たす（軸距離・軸角度が許容差内）", measured_node, declared_node);
+      }
+    } else {
+      let measured_node = copy_node(&mut b, &mn, meas);
+      add_jcheck(&mut checks, check_id.clone(), "fail", "stage5c", "未知の拘束 kind である", measured_node, declared_node);
+    }
+    cni = cni + 1;
+  }
+
+  // 部品単体の段2・段3適合はアセンブリ実行では再検証しない（偽らない）
+  let pc_measured = b_null(&mut b);
+  let pc_declared = b_null(&mut b);
+  add_jcheck(&mut checks, "part_conformance", "unverified", "optional", "部品単体の段2・段3適合はこのアセンブリ実行では未検証（部品仕様は段1検査とハッシュ照合のみ）", pc_measured, pc_declared);
+
+  let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
+  let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
+  let eff_measured = b_null(&mut b);
+  let mut eff_declared = b_null(&mut b);
+  if effects_idx >= 0 {
+    eff_declared = copy_node(&mut b, &sn, effects_idx);
+  }
+  if network == "none" && !machine_send {
+    add_jcheck(&mut checks, "effects_approval", "pass", "conformance", "承認境界を要する効果は宣言されていない", eff_measured, eff_declared);
+  } else {
+    add_jcheck(&mut checks, "effects_approval", "unverified", "conformance", "network/machine_send は人間の承認境界が要るため未検証", eff_measured, eff_declared);
+  }
+
+  // --- 判定 ---
+  let mut any_fail = false;
+  let mut stage5c_fail = false;
+  let mut stage5c_unverified = false;
+  let mut stage5c_seen = false;
+  let mut overall_unverified = false;
+  let mut ci2 = 0;
+  while ci2 < checks.len() {
+    match checks.get(ci2) {
+      Some(c) => {
+        if c.scope == "stage5c" {
+          stage5c_seen = true;
+        }
+        if c.status == "fail" {
+          any_fail = true;
+          if c.scope == "stage5c" {
+            stage5c_fail = true;
+          }
+        }
+        if c.status == "unverified" {
+          if c.scope == "stage5c" {
+            stage5c_unverified = true;
+          }
+          if c.scope != "optional" {
+            overall_unverified = true;
+          }
+        }
+      }
+      None => {}
+    }
+    ci2 = ci2 + 1;
+  }
+  let mut stage5c = "pass";
+  if stage5c_fail {
+    stage5c = "fail";
+  } else if stage5c_unverified || !stage5c_seen {
+    stage5c = "unverified";
+  }
+  let mut overall = "pass";
+  if any_fail {
+    overall = "fail";
+  } else if overall_unverified {
+    overall = "unverified";
+  }
+  let mut conformance_reason = "未検証の必須検査が残るため、アセンブリが仕様に適合するとは言えない";
+  if overall == "fail" {
+    conformance_reason = "不合格の検査があるため適合しない";
+  } else if overall == "pass" {
+    conformance_reason = "アセンブリ検査の必須項目がすべて合格（部品単体の段2・段3適合は未検証）";
+  }
+  let mut code = 0;
+  if overall == "fail" {
+    code = 1;
+  }
+
+  // --- 出力 JSON ---
+  let mut check_items = empty_ints();
+  let mut cj = 0;
+  while cj < checks.len() {
+    match checks.get(cj) {
+      Some(c) => {
+        let id_node = b_str(&mut b, c.id.clone());
+        let status_node = b_str(&mut b, c.status.clone());
+        let scope_node = b_str(&mut b, c.scope.clone());
+        let reason_node = b_str(&mut b, c.reason.clone());
+        let mut fields = empty_fields();
+        fields.push(JsonField.new("id", id_node));
+        fields.push(JsonField.new("status", status_node));
+        fields.push(JsonField.new("scope", scope_node));
+        fields.push(JsonField.new("measured", c.measured));
+        fields.push(JsonField.new("declared", c.declared));
+        fields.push(JsonField.new("reason", reason_node));
+        check_items.push(b_obj(&mut b, fields));
+      }
+      None => {}
+    }
+    cj = cj + 1;
+  }
+  let checks_node = b_arr(&mut b, check_items);
+  let name_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "name")));
+  let version_node = b_str(&mut b, get_str(&sn, field_idx(&sn, sroot, "version")));
+  let spec_node = copy_node(&mut b, &sn, sroot);
+  let mut files_node = b_null(&mut b);
+  if field_idx(&mn, mroot, "files") >= 0 {
+    files_node = copy_node(&mut b, &mn, field_idx(&mn, mroot, "files"));
+  }
+  let mut assembly_fields = empty_fields();
+  assembly_fields.push(JsonField.new("prune", b_bool(&mut b, get_bool(&mn, field_idx(&mn, mroot, "prune")))));
+  if field_idx(&mn, mroot, "instances") >= 0 {
+    let instances_copy = copy_node(&mut b, &mn, field_idx(&mn, mroot, "instances"));
+    assembly_fields.push(JsonField.new("instances", instances_copy));
+  }
+  if field_idx(&mn, mroot, "pairs") >= 0 {
+    let pairs_copy = copy_node(&mut b, &mn, field_idx(&mn, mroot, "pairs"));
+    assembly_fields.push(JsonField.new("pairs", pairs_copy));
+  }
+  if field_idx(&mn, mroot, "constraints") >= 0 {
+    let constraints_copy = copy_node(&mut b, &mn, field_idx(&mn, mroot, "constraints"));
+    assembly_fields.push(JsonField.new("constraints", constraints_copy));
+  }
+  let assembly_node = b_obj(&mut b, assembly_fields);
+  let mut root_fields = empty_fields();
+  root_fields.push(JsonField.new("name", name_node));
+  root_fields.push(JsonField.new("version", version_node));
+  root_fields.push(JsonField.new("spec", spec_node));
+  root_fields.push(JsonField.new("material_catalog", b_null(&mut b)));
+  root_fields.push(JsonField.new("files", files_node));
+  root_fields.push(JsonField.new("checks", checks_node));
+  root_fields.push(JsonField.new("stage2", b_null(&mut b)));
+  root_fields.push(JsonField.new("stage3", b_null(&mut b)));
+  root_fields.push(JsonField.new("stage5c", b_str(&mut b, stage5c)));
+  root_fields.push(JsonField.new("overall", b_str(&mut b, overall.clone())));
+  root_fields.push(JsonField.new("conformance", b_str(&mut b, overall.clone())));
+  root_fields.push(JsonField.new("conformance_reason", b_str(&mut b, conformance_reason)));
+  root_fields.push(JsonField.new("part_conformance", b_str(&mut b, "unverified")));
+  root_fields.push(JsonField.new("assembly", assembly_node));
+  let root = b_obj(&mut b, root_fields);
+  let value = JsonValue.new(b, root);
+  let json_text = match json.stringify(&value) {
+    Ok(bytes) => bytes.to_string_utf8().unwrap_or(""),
+    Err(_) => "",
+  };
+  return Output { json: json_text, code: code };
+}
+
 fn empty_nodes_j() -> List<JsonNode>
   intent "空の JSON ノード一覧"
   requires none
@@ -1658,7 +2427,10 @@ pub fn main() -> Int
             Ok(spec_value) => {
               match json.parse(&meas_text.as_bytes()) {
                 Ok(meas_value) => {
-                  let out = evaluate(&spec_value.nodes(), spec_value.root(), &meas_value.nodes(), meas_value.root());
+                  let mut out = evaluate(&spec_value.nodes(), spec_value.root(), &meas_value.nodes(), meas_value.root());
+                  if get_str(&spec_value.nodes(), field_idx(&spec_value.nodes(), spec_value.root(), "schema")) == "sumitsubo-assembly-v1" {
+                    out = evaluate_assembly(&spec_value.nodes(), spec_value.root(), &meas_value.nodes(), meas_value.root());
+                  }
                   console.log(&out.json);
                   process.exit(out.code);
                   return out.code;
