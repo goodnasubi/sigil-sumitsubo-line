@@ -7,6 +7,9 @@
 
   manifest  仕様 JSON・検査結果 JSON（sumitsubo.py の出力）・生成物から
             マニフェストを作る。時刻は入れない（同じ入力から同じバイト列）。
+            材料カタログ参照仕様ではカタログ（--materials、既定は
+            materials/catalog.json）の SHA-256 と解決結果も含め、verify で
+            手元のカタログと照合する（改変で検証が落ちる。段5b）。
   sign      forge-attest sign でマニフェストに署名し、証明（attest）を作る。
   verify    forge-attest verify でマニフェストの署名を検証し、さらに手元の
             仕様・検査結果・生成物を再計算したハッシュとマニフェストの記載を
@@ -23,12 +26,14 @@ ADR 0005）。再現性は「仕様＋版固定で再生成し、測定値が一
 使い方:
   attest.py manifest --spec SPEC --result RESULT --out MANIFEST
                      [--python <build123d入りPython>] [--artifacts-dir DIR]
+                     [--materials <材料カタログJSON>]
   attest.py sign     --manifest MANIFEST --key KEY --trust-bundle B --revocations R
                      --out ATTEST --source-commit SHA [--source-repo O/R]
                      [--built-at T] <時刻の旗> [--forge-attest BIN]
   attest.py verify   --manifest MANIFEST --attest ATTEST --spec SPEC --result RESULT
                      --trust-bundle B --revocations R --lock L --allowlist W
                      [--policy P] [--artifacts-dir DIR] [--report FILE]
+                     [--materials <材料カタログJSON>]
                      <時刻の旗> [--forge-attest BIN]
 
   時刻の旗: --clock-error SEC | --time-lower S --time-upper S | --time-supply FILE
@@ -52,7 +57,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from sumitsubo import generation_params  # noqa: E402
+from sumitsubo import catalog_ref, generation_params  # noqa: E402
 
 MANIFEST_SCHEMA = "sumitsubo-manifest-v1"
 VERIFY_SCHEMA = "sumitsubo-verify-v1"
@@ -210,7 +215,7 @@ def result_summary(result):
 
 # --- manifest ---------------------------------------------------------------
 
-def build_manifest(spec, result, python, artifacts_dir):
+def build_manifest(spec, result, python, artifacts_dir, materials_path=None):
     if not isinstance(spec, dict) or not isinstance(result, dict):
         raise InputError("仕様と検査結果は JSON オブジェクトである必要がある")
     if "spec" not in result:
@@ -233,12 +238,46 @@ def build_manifest(spec, result, python, artifacts_dir):
         artifacts.append({"format": fmt, "name": name, "bytes": size, "sha256": digest})
     artifacts.sort(key=lambda a: (a["format"] or "", a["name"]))
 
+    # 材料カタログ（段5b）: 参照仕様ではカタログのハッシュと解決結果を
+    # マニフェストに含める。生成後にカタログが変わっていたら束ねない。
+    ref = catalog_ref(spec)
+    result_catalog = result.get("material_catalog")
+    material_catalog = None
+    resolved_catalog = None
+    if ref is not None:
+        reads = as_list(as_dict(spec.get("effects")).get("reads"))
+        if "materials" not in reads:
+            raise InputError("材料カタログの読み取りが effects.reads に宣言されていない")
+        if not isinstance(result_catalog, dict):
+            raise InputError("検査結果に材料カタログの解決結果 material_catalog が無い")
+        if (result_catalog.get("id") != ref.get("id")
+                or result_catalog.get("version") != ref.get("version")):
+            raise InputError("検査結果の材料カタログ参照が仕様と一致しない")
+        path = Path(materials_path) if materials_path else HERE / "materials" / "catalog.json"
+        if not path.is_file() or path.is_symlink():
+            raise InputError(f"材料カタログが見つからない（またはシンボリックリンク）: {path}")
+        digest, size = sha256_file(path)
+        if result_catalog.get("sha256") != digest:
+            raise InputError("材料カタログが生成時から変わっている（ハッシュが検査結果と一致しない）")
+        resolved_catalog = result_catalog
+        material_catalog = {
+            "id": ref.get("id"), "version": ref.get("version"),
+            "catalog_file": path.name, "bytes": size, "sha256": digest,
+            "density_g_cm3": result_catalog.get("density_g_cm3"),
+            "density_source": result_catalog.get("density_source"),
+            "k_status": result_catalog.get("k_status"),
+            "k_factor": result_catalog.get("k_factor"),
+            "k_source": result_catalog.get("k_source"),
+        }
+    elif result_catalog is not None:
+        raise InputError("仕様は材料カタログを参照していないのに検査結果に解決結果がある")
+
     backend = backend_versions(python)
-    return {
+    manifest = {
         "schema": MANIFEST_SCHEMA,
         "part": {"name": spec.get("name"), "version": spec.get("version")},
         "spec": {"sha256": sha256_hex(canonical_bytes(spec)), "content": spec},
-        "params": generation_params(spec),
+        "params": generation_params(spec, resolved_catalog),
         "backend": {
             "name": "build123d",
             "python": backend["python"],
@@ -251,12 +290,15 @@ def build_manifest(spec, result, python, artifacts_dir):
         "artifacts": artifacts,
         "identity_note": IDENTITY_NOTE,
     }
+    if material_catalog is not None:
+        manifest["material_catalog"] = material_catalog
+    return manifest
 
 
 def cmd_manifest(args):
     spec = read_json(args.spec, "仕様 JSON")
     result = read_json(args.result, "検査結果 JSON")
-    manifest = build_manifest(spec, result, args.python, args.artifacts_dir)
+    manifest = build_manifest(spec, result, args.python, args.artifacts_dir, args.materials)
     out = Path(args.out)
     try:
         with open(out, "xb") as f:  # 既存は上書きしない（forge-attest と同じ排他的な作成）
@@ -409,6 +451,14 @@ def structure_problems(manifest, spec, result):
                     problems.append(f"マニフェストの artifacts[{i}].{field} が文字列でない")
             if not isinstance(a.get("bytes"), int) or isinstance(a.get("bytes"), bool):
                 problems.append(f"マニフェストの artifacts[{i}].bytes が整数でない")
+    catalog = manifest.get("material_catalog")
+    if catalog is not None:
+        if not isinstance(catalog, dict):
+            problems.append("マニフェストの material_catalog が JSON オブジェクトでない")
+        else:
+            for field in ("id", "version", "sha256"):
+                if not isinstance(catalog.get(field), str):
+                    problems.append(f"マニフェストの material_catalog.{field} が文字列でない")
     if not isinstance(spec, dict):
         problems.append("仕様 JSON が JSON オブジェクトでない")
     if not isinstance(result, dict):
@@ -426,7 +476,7 @@ def structure_problems(manifest, spec, result):
     return problems
 
 
-def verify_contents(manifest, spec, result, artifacts_dir):
+def verify_contents(manifest, spec, result, artifacts_dir, materials_path=None):
     manifest = as_dict(manifest)
     result = as_dict(result)
     checks = []
@@ -472,6 +522,40 @@ def verify_contents(manifest, spec, result, artifacts_dir):
                         sorted(f"{a}:{b}" for a, b in listed),
                         sorted(f"{a}:{b}" for a, b in recorded)))
 
+    # 材料カタログ（段5b）: マニフェストのハッシュと手元のカタログを照合する。
+    ref = catalog_ref(spec) if isinstance(spec, dict) else None
+    m_catalog = manifest.get("material_catalog")
+    if ref is not None or m_catalog is not None:
+        m_catalog = as_dict(m_catalog)
+        result_catalog = as_dict(result.get("material_catalog"))
+        path = Path(materials_path) if materials_path else HERE / "materials" / "catalog.json"
+        if ref is None:
+            checks.append(check("material_catalog", "fail",
+                                "仕様は材料カタログを参照していないのにマニフェストに記載がある",
+                                m_catalog.get("sha256"), None))
+        elif not m_catalog:
+            checks.append(check("material_catalog", "fail",
+                                "仕様が材料カタログを参照しているのにマニフェストに記載が無い",
+                                None, result_catalog.get("sha256")))
+        elif (m_catalog.get("id") != ref.get("id")
+              or m_catalog.get("version") != ref.get("version")):
+            checks.append(check("material_catalog", "fail",
+                                "マニフェストの材料カタログ参照が仕様と一致しない",
+                                m_catalog.get("sha256"), result_catalog.get("sha256")))
+        elif not path.is_file() or path.is_symlink():
+            checks.append(check("material_catalog", "fail",
+                                f"材料カタログが見つからない（またはシンボリックリンク）: {path}",
+                                m_catalog.get("sha256"), None))
+        else:
+            digest, size = sha256_file(path)
+            ok = (digest == m_catalog.get("sha256")
+                  and size == m_catalog.get("bytes")
+                  and result_catalog.get("sha256") == digest)
+            checks.append(check("material_catalog", "pass" if ok else "fail",
+                                "材料カタログのハッシュがマニフェストと一致する" if ok
+                                else "材料カタログのハッシュがマニフェストと一致しない（変更された）",
+                                m_catalog.get("sha256"), digest))
+
     for a in as_list(manifest.get("artifacts")):
         a = as_dict(a)
         cid = f"artifact:{a.get('format')}:{a.get('name')}"
@@ -505,7 +589,7 @@ def cmd_verify(args):
     if problems:
         checks.append(check("manifest_structure", "fail",
                             "入力の構造が壊れている: " + "；".join(problems)))
-    checks += verify_contents(manifest, spec, result, args.artifacts_dir)
+    checks += verify_contents(manifest, spec, result, args.artifacts_dir, args.materials)
     statuses = {c["status"] for c in checks}
     verdict = "fail" if "fail" in statuses else "unverified" if "unverified" in statuses else "pass"
     out = {
@@ -551,6 +635,8 @@ def main(argv=None):
     p.add_argument("--result", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--artifacts-dir")
+    p.add_argument("--materials", default=str(HERE / "materials" / "catalog.json"),
+                   help="材料カタログJSON（既定: materials/catalog.json）")
     p.add_argument("--python", default=os.environ.get("SUMITSUBO_PYTHON") or sys.executable)
 
     p = sub.add_parser("sign", help="forge-attest でマニフェストに署名する")
@@ -575,6 +661,8 @@ def main(argv=None):
     p.add_argument("--allowlist", required=True)
     p.add_argument("--policy")
     p.add_argument("--artifacts-dir")
+    p.add_argument("--materials", default=str(HERE / "materials" / "catalog.json"),
+                   help="材料カタログJSON（既定: materials/catalog.json）")
     p.add_argument("--report")
     add_time_flags(p)
 

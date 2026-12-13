@@ -1,0 +1,23 @@
+{
+  "schema": "sumitsubo-material-catalog-v1",
+  "version": "1",
+  "materials": [
+    {
+      "id": "aluminum_5052",
+      "density": {
+        "value": 2.68,
+        "unit": "g/cm3",
+        "source": "出典なし（既存examplesの宣言値2.68を移したもの。規格・実測の出典は未記録）"
+      },
+      "k_factor_table": [
+        {
+          "process": "sheet_metal",
+          "thickness_mm": { "min": 0.5, "max": 6.0 },
+          "bend_radius_over_thickness": { "min": 0.5, "max": 3.0 },
+          "k_factor": 0.5,
+          "source": "出典なし（現行近似K=0.5を移したもの。実測・規格・加工業者の表ではない）"
+        }
+      ]
+    }
+  ]
+}

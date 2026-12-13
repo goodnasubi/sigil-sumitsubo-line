@@ -35,6 +35,14 @@ echo "$out" | grep -q '"part_type":"flat_panel"'
 echo "$out" | grep -q '"id":"part_type","status":"pass"'
 echo "ok: cover_plate (flat_panel)"
 
+# 材料カタログ参照（段5b）: --materials で解決し material_catalog/k_factor pass
+out=$("$checker" examples/mounting_bracket_catalog.json --materials materials/catalog.json)
+echo "$out" | grep -q '"stage1":"pass"'
+echo "$out" | grep -q '"id":"material_catalog","status":"pass"'
+echo "$out" | grep -q '"id":"k_factor","status":"pass"'
+echo "$out" | grep -q '"material_catalog":{"id":"aluminum_5052","version":"1","resolved":true'
+echo "ok: mounting_bracket_catalog (material catalog)"
+
 # 原点が中心の正常系: 負座標の穴を弾かず、範囲・端距離検査は unverified 表示
 out=$("$checker" examples/center_origin_bracket.json)
 echo "$out" | grep -q '"id":"holes","status":"unverified"'
@@ -111,6 +119,8 @@ expect_fail invalid_part_type_unknown.json part_type
 expect_fail invalid_part_type_process.json part_type
 expect_fail invalid_flat_panel_missing_width.json part_type
 expect_fail invalid_flat_panel_bend_rule.json part_type
+# 段5b: カタログ読み取り未宣言（--materials を渡しても宣言が無ければ読まない）
+expect_fail invalid_material_catalog_undeclared.json material_catalog --materials materials/catalog.json
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write pdf
 expect_fail mounting_bracket.json required_effects --require-read material_data
