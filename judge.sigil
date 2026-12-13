@@ -1535,7 +1535,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     geo_hole_counts.push(arr_items(&sn, field_idx(&sn, g, "centers_mm")).len());
     ghi = ghi + 1;
   }
-  if geo_items.len() == 0 {
+  if geo_decl_idx >= 0 && node_kind(&sn, geo_decl_idx) != 5 {
+    let gm = b_null(&mut b);
+    let gd = copy_node(&mut b, &sn, geo_decl_idx);
+    add_jcheck(&mut checks, "geometric_tolerances", "fail", "stage5d", "geometric_tolerances は配列でなければならない", gm, gd);
+  } else if geo_items.len() == 0 {
     let gm = b_null(&mut b);
     let gd = b_null(&mut b);
     add_jcheck(&mut checks, "geometric_tolerances", "unverified", "optional", "geometric_tolerances 未宣言のため幾何公差のモデル上検査は未検証", gm, gd);
@@ -1705,9 +1709,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
                 let mut ai = 0;
                 while ai < f_axes.len() {
                   let axis_dir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
-                  relation_dot = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  let dot_v = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  if !has_relation_dot || dot_v < relation_dot {
+                    relation_dot = dot_v;
+                  }
                   has_relation_dot = true;
-                  if relation_dot < 0.999999 {
+                  if dot_v < 0.999999 {
                     problems.push("直角度の穴軸がデータム面と公称で直角でない");
                   }
                   ai = ai + 1;
@@ -1741,9 +1748,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
                 let mut ai = 0;
                 while ai < f_axes.len() {
                   let axis_dir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
-                  relation_dot = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  let dot_v = fabs(j_vec_dot(&mn, axis_dir, d_normal));
+                  if !has_relation_dot || dot_v < relation_dot {
+                    relation_dot = dot_v;
+                  }
                   has_relation_dot = true;
-                  if relation_dot < 0.999999 {
+                  if dot_v < 0.999999 {
                     problems.push("位置度の穴軸が第一データム面と公称で直角でない");
                   }
                   ai = ai + 1;
@@ -1835,7 +1845,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
                   if best > max_center_dev {
                     max_center_dev = best;
                   }
-                  relation_dot = best_dot;
+                  if !has_relation_dot || best_dot < relation_dot {
+                    relation_dot = best_dot;
+                  }
                   has_relation_dot = true;
                   if best > 0.000001 || best_dot < 0.999999 {
                     problems.push("同軸度の付着先の穴軸がデータム穴軸と公称で同軸でない");

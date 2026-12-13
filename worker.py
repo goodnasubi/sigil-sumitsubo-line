@@ -440,21 +440,29 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups):
             "area_mm2": face["area_mm2"],
         })
     holes_list = list(measured_holes.values())
+    used_holes = set()
     for group in hole_groups:
         gid = group.get("id")
         if not gid:
             continue
         axes = []
         for center in group.get("centers_mm", []):
+            # 対応付けは未使用の最近傍穴を返すだけにし、公差内のずれか
+            # どうかの判定は judge.sigil に委ねる（測定／判定境界）。
+            # 固定閾値で足切りすると、公差内のずれを誤って不合格にする。
             match = None
-            for h in holes_list:
-                if (abs(h["center_mm"][0] - center[0]) < 1e-4
-                        and abs(h["center_mm"][1] - center[1]) < 1e-4
-                        and abs(h["diameter_mm"]
-                                - group.get("diameter_mm", -1)) < 1e-4):
+            best_d2 = None
+            for idx, h in enumerate(holes_list):
+                if idx in used_holes:
+                    continue
+                d2 = ((h["center_mm"][0] - center[0]) ** 2
+                      + (h["center_mm"][1] - center[1]) ** 2)
+                if best_d2 is None or d2 < best_d2:
+                    best_d2 = d2
                     match = h
-                    break
+                    match_idx = idx
             if match is not None:
+                used_holes.add(match_idx)
                 axes.append({
                     "center_mm": match["center_mm"],
                     "axis_direction": match["axis_direction"],

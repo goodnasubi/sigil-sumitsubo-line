@@ -207,7 +207,7 @@ def artifact_path(spec, fmt, name, artifacts_dir):
 
 def result_summary(result):
     result = as_dict(result)
-    keys = ("stage1", "stage2", "stage3", "stage5c", "overall", "conformance")
+    keys = ("stage1", "stage2", "stage3", "stage5c", "stage5d", "overall", "conformance")
     out = {k: result.get(k) for k in keys}
     out["checks"] = [{"id": as_dict(c).get("id"), "scope": as_dict(c).get("scope"),
                       "status": as_dict(c).get("status")}

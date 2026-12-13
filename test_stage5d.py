@@ -283,6 +283,40 @@ def main():
             "coaxiality-contradiction", two_holes, coaxial_apart,
             "geometric_tolerance:hole_coaxiality", "公称で同軸でない")
 
+        # (f) 既存STEP測定で穴中心が公差内（0.05mm）ずれていても、
+        # worker の対応付けで落とさず位置度が合格する（測定／判定境界）。
+        d = case_dir("f")
+        code, out = run_driver(base, d, checker, judge)
+        step_path = d / "out" / "mounting_bracket_geometric.step"
+        shifted = copy.deepcopy(base)
+        shifted["holes"][0]["centers_mm"] = [
+            [x + 0.05, y] for x, y in base["holes"][0]["centers_mm"]]
+        d2 = case_dir("f-measure")
+        code, out = run_driver(shifted, d2, checker, judge,
+                               extra=("--measure-step", str(step_path)))
+        cs = checks_by_id(out)
+        check("f: 公差内の中心ずれでも位置度が合格する",
+              code == 0 and out.get("stage5d") == "pass"
+              and cs.get("geometric_tolerance:hole_position", {})
+              .get("status") == "pass",
+              f"code={code} stage5d={out.get('stage5d')} "
+              f"{cs.get('geometric_tolerance:hole_position')}")
+
+        # (g) geometric_tolerances が配列でない判定仕様は stage5d fail。
+        spec = copy.deepcopy(base)
+        spec["geometric_tolerances"] = {"id": "x"}
+        d = case_dir("g")
+        judge_spec = d / "judge_spec.json"
+        judge_spec.write_text(json.dumps(spec), encoding="utf-8")
+        code, out = run_driver(base, d, checker, judge,
+                               extra=("--judge-spec", str(judge_spec)))
+        cs = checks_by_id(out)
+        check("g: 配列でない geometric_tolerances は stage5d fail",
+              code == 1 and out.get("stage5d") == "fail"
+              and cs.get("geometric_tolerances", {}).get("status") == "fail"
+              and cs.get("geometric_tolerances", {}).get("scope") == "stage5d",
+              f"code={code} {cs.get('geometric_tolerances')}")
+
     if failures:
         print(f"NG: {len(failures)}件失敗: {failures}")
         return 1
