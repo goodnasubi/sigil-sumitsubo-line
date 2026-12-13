@@ -379,6 +379,37 @@ def main():
               cs.get("mfg_wall_min", {}).get("status") == "pass",
               str(cs.get("mfg_wall_min")))
 
+        # (m3) u_channel: 両方の壁の高さを別々に照合する（Codex P2）
+        short_script = d4 / "build_short_wall_b.py"
+        short_step = d4 / "short_wall_b.step"
+        short_script.write_text(
+            "import sys\n"
+            "from build123d import Box, Pos, export_step\n"
+            "L, W, H, Hb, t = 80.0, 40.0, 25.0, 20.0, 2.0\n"
+            "base = Pos(L/2, W/2, t/2) * Box(L, W, t)\n"
+            "wa = Pos(L/2, t/2, t + (H-t)/2) * Box(L, t, H-t)\n"
+            "wb = Pos(L/2, W - t/2, t + (Hb-t)/2) * Box(L, t, Hb-t)\n"
+            "export_step(base + wa + wb, sys.argv[1])\n",
+            encoding="utf-8")
+        subprocess.run([BACKEND_PYTHON, str(short_script), str(short_step)],
+                       check=True, capture_output=True, text=True)
+        tall = copy.deepcopy(channel)
+        dim(tall, "wall_height")["tol_plus_mm"] = 0.5
+        dim(tall, "wall_height")["tol_minus_mm"] = 0.5
+        d5 = case_dir("m3-short-wall-b")
+        code, out = run_driver(tall, d5,
+                               extra=("--measure-step", str(short_step)))
+        cs = checks_by_id(out)
+        check("m3: 壁bだけ 20mm（宣言 25±0.5、外形箱高さは 25）でも outer_dimensions が fail",
+              cs.get("outer_dimensions", {}).get("status") == "fail",
+              str(cs.get("outer_dimensions")))
+        d6 = case_dir("m3-control")
+        code, out = run_driver(tall, d6)
+        cs = checks_by_id(out)
+        check("m3: 対照（両壁 25mm）は outer_dimensions が pass",
+              cs.get("outer_dimensions", {}).get("status") == "pass",
+              str(cs.get("outer_dimensions")))
+
         # ---------------- 標準締結部品参照 ----------------
         def assembly_case(name, mutate=None, extra=()):
             d = case_dir(name)

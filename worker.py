@@ -441,6 +441,21 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=Non
     wall_a_thickness = None
     if part_type == "u_channel" and len(y_vals) >= 4:
         wall_a_thickness = round(y_vals[1] - y_vals[0], 6)
+    # u_channel は壁ごとの高さ（底板下面から壁上端面まで）も別々に測る。
+    # 底板上面（最小 z の次）より上にある上向き平面を壁上端とし、y 中央で a/b に分ける。
+    wall_a_height = None
+    wall_b_height = None
+    if part_type == "u_channel" and len(z_vals) >= 2 and len(y_vals) >= 2:
+        y_mid = (y_vals[0] + y_vals[-1]) / 2.0
+        tops_a, tops_b = [], []
+        for f in plane_faces:
+            if f["normal"][2] > 0.999999 and f["point_mm"][2] > z_vals[1] + 1e-6:
+                (tops_a if f["point_mm"][1] < y_mid else tops_b).append(
+                    f["point_mm"][2])
+        if tops_a:
+            wall_a_height = round(max(tops_a) - z_vals[0], 6)
+        if tops_b:
+            wall_b_height = round(max(tops_b) - z_vals[0], 6)
 
     # 穴: 軸が z 方向の円筒面だけを、同一軸（z=0 平面への射影中心）・
     # 同一半径で束ねる。軸が x 方向の円筒面は曲げ R として分ける。
@@ -504,6 +519,8 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=Non
         "thickness_mm": thickness,
         "wall_thickness_mm": wall_thickness,
         "wall_a_thickness_mm": wall_a_thickness,
+        "wall_a_height_mm": wall_a_height,
+        "wall_b_height_mm": wall_b_height,
         "bend_count": len(bend_radii),
         "plane_offsets_mm": offsets,
         "cylindrical_faces": cylinders,

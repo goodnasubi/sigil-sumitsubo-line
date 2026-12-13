@@ -1311,6 +1311,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), num_field(&sn, thickness_decl_early, "nominal"), num_field(&sn, thickness_decl_early, "tol_plus"), num_field(&sn, thickness_decl_early, "tol_minus"));
   } else if has_readback && dim_h.found {
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus);
+    if is_channel {
+      // 両方の壁の高さを別々に照合する（外形箱の z は高い方の壁しか見ない）。測れないときは閉じる。
+      let ha = field_idx(&mn, readback, "wall_a_height_mm");
+      let hb = field_idx(&mn, readback, "wall_b_height_mm");
+      outer_z_ok = outer_z_ok && is_num(&mn, ha) && is_num(&mn, hb) && within_tol(get_num(&mn, ha), dim_h.nominal, dim_h.plus, dim_h.minus) && within_tol(get_num(&mn, hb), dim_h.nominal, dim_h.plus, dim_h.minus);
+    }
   }
   let mut outer_x_ok = false;
   let mut outer_y_ok = false;
