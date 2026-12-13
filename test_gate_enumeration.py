@@ -86,6 +86,44 @@ class GateEnumeration(unittest.TestCase):
         proc = self.run_check()
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def write_runs(self, files, *run_lines):
+        for name in files:
+            (self.root / name).write_text("")
+        self.workflow.write_text("jobs:\n  steps:\n" + "".join(run_lines))
+
+    def test_command_argument_is_not_a_run(self):
+        # echo の引数にしただけでは試験は実行されない。
+        self.write_runs(["test_a.py"], "      - run: echo python3 test_a.py\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        self.write_runs(["test_a.py"], "      - run: printf '%s' python3 test_a.py | cat\n")
+        self.assertEqual(self.run_check().returncode, 1)
+
+    def test_yaml_quoted_run_value_is_decoded(self):
+        # run の値全体をYAMLの引用符で囲んでも、中身が実行されるなら列挙として数える。
+        self.write_runs(
+            ["test_a.py", "test_b.py", "test_c.py"],
+            r'      - run: "PATH=\"$PWD/x:$PATH\" SIGIL=\"$PWD/y\" python3 test_a.py"' + "\n",
+            "      - run: 'PATH=\"$PWD/x\" python3 test_b.py'\n",
+            "      - run: 'echo ''it'' && python3 test_c.py'\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_command_position_and_chains(self):
+        self.write_runs(
+            ["test_a.py", "test_b.py", "test_c.py", "test_d.py"],
+            "      - run: cd sub && FOO=1 python3 -u test_a.py\n",
+            "      - run: true || python3 ./test_b.py; echo done\n",
+            "      - run: |\n        set -e\n        # python3 test_d.py\n"
+            "        python3 test_c.py \\\n          --flag\n",
+            "      - name: python3 test_d.py\n        run: echo no\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_d.py", proc.stderr)
+        for name in ("test_a.py", "test_b.py", "test_c.py"):
+            self.assertNotIn(name, proc.stderr)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])
