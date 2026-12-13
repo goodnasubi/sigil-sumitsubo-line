@@ -151,6 +151,42 @@ class FastenerAP242(unittest.TestCase):
                            "ap242_fastener_rotation:bolt")
         self.assertEqual(checks["ap242_fastener_translation:nut"]["status"], "pass")
 
+    def test_local_shift_of_solid(self):
+        """形状だけを局所座標でずらした書き出し（体積・外形寸法は同じ）は、局所原点規約の範囲で落とす。"""
+        wrapper = self.root / "shifted_python"
+        wrapper.write_text(f"""#!/bin/sh
+exec {BACKEND_PYTHON} -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("worker", sys.argv[1])
+w = importlib.util.module_from_spec(spec)
+sys.modules["worker"] = w
+spec.loader.exec_module(w)
+orig = w.apply_placement
+def shifted(shape, placement):
+    from build123d import Compound, Pos
+    if type(shape) is Compound and placement["translation_mm"] == [15, 20, 17]:
+        shape = Compound([Pos(0, 0, 1) * solid for solid in shape.solids()])
+    return orig(shape, placement)
+w.apply_placement = shifted
+sys.exit(w.main(sys.argv[2:]))
+' "$@"
+""")
+        wrapper.chmod(0o755)
+        path = self.root / "assembly.json"
+        path.write_text(json.dumps(self.spec, ensure_ascii=False))
+        proc = subprocess.run(
+            [sys.executable, HERE / "sumitsubo.py", path, "--checker", self.checker,
+             "--judge", self.judge, "--python", str(wrapper)],
+            cwd=self.root, capture_output=True, text=True)
+        out = json.loads(proc.stdout)
+        checks = checks_by_id(out)
+        self.assertEqual(out["overall"], "fail")
+        self.assert_failed(checks, "ap242_fastener_shape:washer")
+        self.assertIn("座標範囲", checks["ap242_fastener_shape:washer"]["reason"])
+        for key in ("ap242_fastener_shape:bolt", "ap242_fastener_shape:nut",
+                    "ap242_fastener_translation:washer", "ap242_fastener_occupied:washer"):
+            self.assertEqual(checks[key]["status"], "pass", key)
+
     def test_missing_reference(self):
         judged = copy.deepcopy(self.spec)
         extra = copy.deepcopy(self.fastener(judged, "nut"))

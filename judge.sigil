@@ -4133,7 +4133,23 @@ fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: 
     ex = oo;
     ez = tt;
   }
+  // 局所原点の規約: ボルトは頭部が z∈[0,頭部高さ]、軸部が z∈[-軸長,0]、
+  // ナット・ワッシャーは底面中心が原点で z∈[0,厚さ]。x・y は原点中心。
+  let mut lo_z = 0.0;
+  let mut hi_z = ez;
+  if kind == "bolt" {
+    lo_z = 0.0 - num_field(&sn, decl_occ, "shank_length_mm");
+    hi_z = num_field(&sn, decl_occ, "head_height_mm");
+  }
   let bbox = field_idx(&mn, comp, "bbox_size_mm");
+  let bmin = field_idx(&mn, comp, "bbox_min_mm");
+  let bmax = field_idx(&mn, comp, "bbox_max_mm");
+  if !j_numeric_vector(&mn, bmin, 3) || !j_numeric_vector(&mn, bmax, 3) {
+    shape_ok = false;
+  } else if fabs(arr_num(&mn, bmin, 0) + ex / 2.0) > 0.001 || fabs(arr_num(&mn, bmin, 1) + ex / 2.0) > 0.001 || fabs(arr_num(&mn, bmin, 2) - lo_z) > 0.001
+    || fabs(arr_num(&mn, bmax, 0) - ex / 2.0) > 0.001 || fabs(arr_num(&mn, bmax, 1) - ex / 2.0) > 0.001 || fabs(arr_num(&mn, bmax, 2) - hi_z) > 0.001 {
+    shape_ok = false;
+  }
   if !j_numeric_vector(&mn, bbox, 3) || !is_num(&mn, field_idx(&mn, comp, "volume_mm3")) {
     shape_ok = false;
   } else {
@@ -4148,10 +4164,10 @@ fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: 
   let sd2 = b_num(&mut b, expected_volume);
   let sid = cat("ap242_fastener_shape:", name.clone());
   if shape_ok {
-    add_jcheck(&mut checks, sid, "pass", "stage6e", "読み戻した実形状の体積・局所外形が宣言寸法の占有形状と一致（体積0.01 mm3、外形0.001 mm以内）", sm, sd2);
+    add_jcheck(&mut checks, sid, "pass", "stage6e", "読み戻した実形状の体積・局所外形・局所原点規約の座標範囲が宣言寸法の占有形状と一致（体積0.01 mm3、外形・範囲0.001 mm以内）", sm, sd2);
   } else {
     all_ok = false;
-    add_jcheck(&mut checks, sid, "fail", "stage6e", "読み戻した実形状が欠落または宣言寸法の占有形状と不一致（体積・外形・ソリッド数）", sm, sd2);
+    add_jcheck(&mut checks, sid, "fail", "stage6e", "読み戻した実形状が欠落または宣言寸法の占有形状と不一致（体積・外形・局所原点規約の座標範囲・ソリッド数）", sm, sd2);
   }
 
   let placement = field_idx(&sn, decl, "placement");

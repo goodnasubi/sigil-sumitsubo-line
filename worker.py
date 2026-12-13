@@ -2181,6 +2181,8 @@ def read_fastener_components(children):
             "solid_count": measured["solid_count"],
             "volume_mm3": measured["volume_mm3"],
             "bbox_size_mm": measured["bbox_size_mm"],
+            "bbox_min_mm": measured["bbox_min_mm"],
+            "bbox_max_mm": measured["bbox_max_mm"],
         })
     return components
 
