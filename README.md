@@ -3,11 +3,13 @@
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
-（出所証明とレビュー画面）が完了し、段5小段5e（AP242意味的PMIの
-書き出しと読み戻し照合）まで完了し、段5の完了条件を満たしています
-（5fは段5の延長として未実装）。設計仕様の
-欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）と
-平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）を仕様から
+（出所証明とレビュー画面）が完了し、段5小段5a〜5f（部品型・材料
+カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
+シャフト）まで完了し、段5が完了しています。設計仕様の
+欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
+平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
+円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
+段付きシャフト（`stepped_shaft`、ローラ軸・ピン、切削）を仕様から
 生成し、書き出した STEP を読み戻して
 宣言公差と照合し、keepoutとの干渉・最小すきま、製造規則、曲げ半径、
 DXF展開輪郭まで検査し、その仕様・検査結果・生成物を束ねたマニフェストに
@@ -49,23 +51,27 @@ forge-attest で署名・検証できます。
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | **完了** |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
-| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了条件達成（5a〜5e完了、5fは延長で未実装）** |
+| 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了（5a〜5f完了）** |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
 
 ## 状態
 
-**段4完了、段5完了条件達成（5a〜5e完了、5fは延長で未実装）。部品型判別子
-`part_type`（`l_bracket` / `flat_panel`、明示必須）で型を切り替え、
-板金 L 字ブラケットと平板パネルの生成、読み戻し照合、干渉・製造条件検査、
-DXF輪郭の書き出しに加えて、版付き材料カタログ（`materials/catalog.json`）
+**段4完了、段5完了（5a〜5f完了）。部品型判別子
+`part_type`（`l_bracket` / `flat_panel` / `round_flange` /
+`stepped_shaft`、明示必須）で型を切り替え、
+板金 L 字ブラケット・平板パネル・円形フランジ・段付きシャフトの生成、
+読み戻し照合、干渉・製造条件検査、
+DXF輪郭の書き出し（板金型）に加えて、版付き材料カタログ（`materials/catalog.json`）
 の参照（密度とK係数表）と、出所証明（マニフェストの作成と
 forge-attest による署名・検証）が使え、検査結果・マニフェスト・検証結果を
 Atelier の検品室で表示できます。
 幾何公差（`datums`／`geometric_tolerances`）のモデル上検査と、
 `pmi` 宣言仕様のAP242意味的PMI書き出し・読み戻し照合も使えます。
-段5の延長である5f（フランジ／シャフト）は未実装です。**
+フランジの円周穴配置（PCD）と穴位置度、シャフトの段径／段長さ、
+ISO 286はめあい記号からの偏差計算と同軸度、シャフトとフランジの
+アセンブリ干渉検査も使えます。**
 
 段1チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
 （[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
@@ -91,10 +97,25 @@ Atelier の検品室で表示できます。
 通れば `stage3` は合格です。生成モデルは宣言下限の曲げ R を付け、
 keepout箱との交差体積・最小距離、最小穴径・最小フランジ・最小肉厚・
 曲げ半径、DXF展開輪郭を実測で照合します。未宣言の項目は未検証と明示し、
-合格と偽りません。対応形状は角原点の板金 L 字ブラケット（`l_bracket`）と
+合格と偽りません。対応形状は角原点の板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、必須寸法idは `length`／`width`、板厚は
-`material.thickness_mm`、DXF輪郭は曲げなしで外形そのまま）で、
-対応外の仕様は理由付きで弾きます。穴の端距離は読み戻し外形に対しても
+`material.thickness_mm`、DXF輪郭は曲げなしで外形そのまま）、
+円形フランジ（`round_flange`、切削、必須寸法idは `outer_diameter`／
+`flange_thickness`／`bore_diameter` と必須穴グループ `bore`／
+`bolt_holes`）と段付きシャフト（`stepped_shaft`、切削、必須寸法idは
+`overall_length` と `steps` 2段以上）で、
+対応外の仕様は理由付きで弾きます。切削型は軸が z 方向、原点は外形箱の
+角（中心は最大径/2）で、`material.thickness_mm`・曲げ規則・
+`flange_min_mm`・K係数・DXF書き出しの宣言は型矛盾として弾きます。
+フランジは円周穴のPCD・等間隔・中央穴との重なりを段1で検査し、
+判定器が測定中心のPCD（`bolt_circle`）を照合します。シャフトは
+段ごとの径（ISO 286はめあい記号と上限／下限偏差）・長さ・開始位置を
+測定と照合します（`shaft_steps`、`iso286_fit`）。ISO 286の対応は
+穴 `H7`、軸 `f7`／`g6`／`h6`／`h7`／`k6`／`m6`／`n6`／`p6`、
+基本寸法120mm以下で、範囲外の記号・寸法は未検証として受け付けず
+理由付きで弾きます（出典と表は
+[docs/spec-schema.md](docs/spec-schema.md) §4。規格原文そのものは
+未確認です）。穴の端距離は読み戻し外形に対しても
 照合します（`hole_edge_distance`）。ワーカー形態と境界は
 [ADR 0003](docs/decisions/0003-stage2-worker-and-boundary.md)、
 段3の具体形は [ADR 0004](docs/decisions/0004-stage3-interference-manufacturing-dxf.md)
@@ -128,9 +149,15 @@ typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束
 アセンブリ実行では再検証せず未検証と表示します。
 
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
-`examples/mounting_bracket_geometric.json`）で、付着先を面の番号ではなく
+`examples/mounting_bracket_geometric.json`、
+`examples/round_flange.json`、`examples/stepped_shaft.json`）で、
+付着先を面の番号ではなく
 型が定める名前つき形状要素（`base.bottom`、`wall.outer`、
-`hole:mount_holes` 等）で指します。種類は ISO 1101 に対応する
+`hole:mount_holes`、`flange.bottom`／`flange.top`／`flange.outer`、
+`shaft.face0`〜`shaft.faceN`、`shaft:<段id>` 等）で指します。
+直角度のデータムは平面だけでなく軸（穴・段・外周）も許し、
+シャフト端面の直角度（データムは段の軸）と段どうしの同軸度を
+公称関係まで含めて検査します。種類は ISO 1101 に対応する
 平面度・平行度・直角度・位置度・同軸度の5種で、それ以外は未対応として
 段1で弾きます。段1チェッカが付着先・データムの存在と種類適合、
 データム定義、公差値、位置度・同軸度の直径公差域の明示、位置度と
@@ -145,7 +172,8 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 決定、typesafe-ai判定）。宣言の写しと形状要素の測定は結果JSONに含め、
 段5eのPMI照合へ接続します。
 
-段5eはAP242意味的PMI（正常例は `examples/mounting_bracket_pmi.json`）で、
+段5eはAP242意味的PMI（正常例は `examples/mounting_bracket_pmi.json`、
+`examples/round_flange.json`、`examples/stepped_shaft.json`）で、
 部品仕様に任意項目 `pmi`（`{}` でよい。許可キーは `notes`／`graphical`
 のみ）を宣言した仕様だけ、STEPをAP242で書き出します（未決定事項3の
 決定、typesafe-ai判定。宣言なし仕様とアセンブリは従来どおりAP214で、
@@ -160,7 +188,13 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 書き、`SetGDTMode` で読み戻します。判定器が項目ごとに種類・値・
 許容差・公差域・データム参照の順序・付着面幾何（平面は同一平面、
 円筒は中心と径）を仕様と照合し、項目数で余分なPMIも検出します
-（`scope=stage5e`、必須。不合格なら総合も fail）。許容差は
+（`scope=stage5e`、必須。不合格なら総合も fail）。切削型では
+フランジ外径・中央穴径の直径寸法、フランジ厚さの線形距離寸法、
+シャフト全体長さ・段長さの線形距離寸法と段径の直径寸法も書きます。
+段径は上限偏差が負になり得るため、偏差帯の中点を値、帯の半幅を
+上下許容差として書く限界値等価形にします（許容限界は基本寸法＋
+下限偏差〜＋上限偏差と同じ。負の上限許容差をOCCTへ渡すと読み戻し値が
+壊れる実測に基づきます）。許容差は
 `tol_minus` を非負の大きさで渡し、STEPテキストの `TOLERANCE_VALUE`
 の `lower_bound` が `-tol_minus`、`upper_bound` が `tol_plus` である
 ことを別経路でも照合します（OCCT読み戻しは符号を落とすため）。
@@ -196,15 +230,19 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 
 ### まだできないこと
 
-- 段5の延長（5f）: `round_flange`／`stepped_shaft`。実装はありません（
-  [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md)と
-  [調査メモ](docs/stage5-research.md)があります）。
+- ISO 286はめあいの対応範囲外（`H7`／`f7`／`g6`／`h6`／`h7`／
+  `k6`／`m6`／`n6`／`p6` 以外のクラス、基本寸法120mm超）。範囲外は
+  未検証として受け付けず、理由付きで弾きます。規格原文そのものは
+  未確認で、表は公知の表の出典を明記して使っています
+  （[docs/spec-schema.md](docs/spec-schema.md) §4）。
+- スペーサ、U字チャンネル、標準締結部品（ADR 0006 決定1で後回し）。
 - AP242 PMIのうち注記自由文と図形PMI（人が見る寸法線・枠）は
   書き出せません。要求した場合は未検証と表示します。他の読み手での
   AP242 PMI解釈、アセンブリのAP242往復、アセンブリ内部品へのPMIも
   未検証です。
-- `l_bracket`／`flat_panel` 以外の形状。`manufacturing.process` が `sheet_metal`
-  でない仕様、原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
+- `l_bracket`／`flat_panel`／`round_flange`／`stepped_shaft` 以外の形状。
+  型と工法が合わない仕様（板金型は `sheet_metal`、切削型は `machining`）、
+  原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
   座標軸の対応が x=length／y=width／z=height でない仕様は、段2で対応外として
   弾きます。
 - 曲面どうしの接触面積の測定。接触面積は平面どうしの接触で測ります
@@ -263,6 +301,13 @@ python3 sumitsubo.py examples/mounting_bracket_geometric.json --python .venv/bin
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5e.py
 # PMI宣言の正常仕様（pmi宣言仕様だけAP242で書き出される）
 python3 sumitsubo.py examples/mounting_bracket_pmi.json --python .venv/bin/python
+# テスト（段5f: フランジ/シャフト正常系・PCD/段/はめあい/位置度/同軸度の壊した仕様・アセンブリ）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5f.py
+# 切削型の正常仕様（円周穴配置・位置度・PMI往復／段・はめあい・同軸度・PMI往復）
+python3 sumitsubo.py examples/round_flange.json --python .venv/bin/python
+python3 sumitsubo.py examples/stepped_shaft.json --python .venv/bin/python
+# シャフトとフランジのアセンブリ正常仕様（接触許可対の明示宣言で干渉検査を通る）
+python3 sumitsubo.py examples/flange_shaft_assembly.json --python .venv/bin/python
 
 # 段4: 出所証明（forge-attest の実行ファイルは --forge-attest か環境変数 FORGE_ATTEST）
 python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python > result.json
@@ -300,7 +345,10 @@ FORGE_ATTEST=<forge-attest の実行ファイル> SUMITSUBO_PYTHON=.venv/bin/pyt
 `stage5e: "unverified"` も入ります。`examples/` には正常な板金ブラケット仕様
 （`mounting_bracket.json`、角原点）、材料カタログ参照の正常仕様
 （`mounting_bracket_catalog.json`）、正常な平板パネル仕様
-（`cover_plate.json`）、原点が中心で負座標の穴を持つ正常仕様1件と、
+（`cover_plate.json`）、正常な円形フランジ仕様（`round_flange.json`）、
+正常な段付きシャフト仕様（`stepped_shaft.json`）、そのアセンブリ仕様
+（`flange_shaft_assembly.json`）、
+原点が中心で負座標の穴を持つ正常仕様1件と、
 意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
 既存仕様には `part_type: "l_bracket"` を明記しました（未指定は段1で
 理由付き不合格です。ADR 0006 未決定事項2の決定）。

@@ -13,7 +13,8 @@
 生成要求 JSON:
   {
     "params": {
-      "part_type": "l_bracket" | "flat_panel",
+      "part_type": "l_bracket" | "flat_panel" | "round_flange" |
+                   "stepped_shaft",
       "length_mm": 80, "width_mm": 40, "height_mm": 30,
       "thickness_mm": 3.0, "bend_radius_mm": 3.0, "k_factor": 0.5,
       "holes": [{"centers_mm": [[10,10], ...], "diameter_mm": 4.5}],
@@ -24,10 +25,18 @@
                 {"format": "dxf",  "path": "out/part.dxf"}]
   }
 
-形状: part_type で切り替える（段5a）。
+形状: part_type で切り替える（段5a・5f）。
 - l_bracket: 板金 L 字ブラケット。原点は底面フランジの角、x=長さ、y=幅、z=高さ。
 - flat_panel: 板金平板パネル（曲げなし）。原点は板の角、x=length、y=width、
   z=板厚。height_mm は使わず、DXF輪郭は length x width そのままで曲げ線は無い。
+- round_flange: 切削の丸フランジ（段5f）。軸は z、原点は外形箱の角で
+  中心は (outer_diameter/2, outer_diameter/2)、z=0 が底面。length_mm /
+  width_mm は外径、thickness_mm / height_mm はフランジ厚さ。穴（中央穴・
+  円周穴）は z 方向に貫通する。DXF（板金展開）は対象外。
+- stepped_shaft: 切削の段付きシャフト（段5f）。軸は z、原点は外形箱の
+  角で中心は (最大段径/2, 最大段径/2)。params.steps の各段
+  {id, diameter_mm（生成径。はめあい偏差帯の中点）, length_mm, z_min_mm,
+  z_max_mm} を z 方向に積む。DXF は対象外。
 底板は [0,length]x[0,width]x[0,thickness]、壁は y=[width-thickness,width]、
 z=[thickness,height]。穴は底板を z 方向に貫通する。bend_radius_mm が
 正の場合は内側角にその半径のフィレット（曲げ R）を付ける。曲げ R が
@@ -42,7 +51,9 @@ keepout_box_mm が与えられた場合は、生成物とその箱との交差�
 （l_bracket: base.bottom / base.top / base.front / wall.outer /
 wall.inner / wall.top / end.x0 / end.x1、flat_panel: panel.bottom /
 panel.top / panel.edge_x0 / panel.edge_x1 / panel.edge_y0 /
-panel.edge_y1）と穴グループ hole:<穴id> を、実形状の平面・円筒面から
+panel.edge_y1、round_flange: flange.bottom / flange.top / flange.outer、
+stepped_shaft: shaft.face0..faceN（段境界の端面・肩面）と
+shaft:<段id>（段の円筒面））と穴グループ hole:<穴id> を、実形状の平面・円筒面から
 幾何で特定して測定する（平面は法線・面上の点・面積、穴は軸中心・
 軸方向・直径）。面の番号は使わない。特定できない要素は一覧に
 入れず、判定側で理由付き不合格になる。
@@ -156,10 +167,11 @@ def fail(message):
 
 def validate_params(p):
     part_type = p.get("part_type", "l_bracket")
-    if part_type not in ("l_bracket", "flat_panel"):
+    if part_type not in ("l_bracket", "flat_panel",
+                         "round_flange", "stepped_shaft"):
         raise ValueError(f"params.part_type が未知の部品型: {part_type!r}")
     keys = ("length_mm", "width_mm", "thickness_mm")
-    if part_type == "l_bracket":
+    if part_type in ("l_bracket", "round_flange", "stepped_shaft"):
         keys = keys + ("height_mm",)
     for k in keys:
         v = p.get(k)
@@ -170,9 +182,33 @@ def validate_params(p):
             raise ValueError("height_mm は thickness_mm より大きい必要がある")
         if p["thickness_mm"] >= p["width_mm"]:
             raise ValueError("thickness_mm は width_mm 未満が必要")
+    if part_type == "round_flange" and p["length_mm"] != p["width_mm"]:
+        raise ValueError("round_flange の length_mm / width_mm は外径で一致が必要")
+    steps = p.get("steps", []) or []
+    if part_type == "stepped_shaft":
+        if not isinstance(steps, list) or len(steps) < 2:
+            raise ValueError("stepped_shaft の params.steps は2段以上が必要")
+        z = 0.0
+        for st in steps:
+            for k in ("diameter_mm", "length_mm", "z_min_mm", "z_max_mm"):
+                v = st.get(k)
+                if not _is_num(v):
+                    raise ValueError(f"steps.{k} は数値が必要: {v!r}")
+            if st["diameter_mm"] <= 0 or st["length_mm"] <= 0:
+                raise ValueError("steps の径・長さは正の数値が必要")
+            if abs(st["z_min_mm"] - z) > 1e-6 \
+                    or abs(st["z_max_mm"] - (z + st["length_mm"])) > 1e-6:
+                raise ValueError("steps の z 範囲が段長さの積み上げと一致しない")
+            z = st["z_max_mm"]
+        if abs(z - p["height_mm"]) > 1e-6:
+            raise ValueError("steps の長さ合計が height_mm（全体長さ）と一致しない")
+    elif steps:
+        raise ValueError(f"part_type {part_type} に params.steps は指定できない")
     holes = p.get("holes", [])
     if not isinstance(holes, list):
         raise ValueError("params.holes は一覧が必要")
+    if part_type == "stepped_shaft" and holes:
+        raise ValueError("stepped_shaft に params.holes は指定できない")
     for h in holes:
         d = h.get("diameter_mm")
         if not isinstance(d, (int, float)) or isinstance(d, bool) or d <= 0:
@@ -182,6 +218,12 @@ def validate_params(p):
             if len(c) != 2:
                 raise ValueError(f"穴中心は [x, y] が必要: {c!r}")
             x, y = c
+            if part_type == "round_flange":
+                cx = cy = p["length_mm"] / 2.0
+                if math.hypot(x - cx, y - cy) + r > p["length_mm"] / 2.0 + 1e-9:
+                    raise ValueError(
+                        f"穴がフランジ外形からはみ出す: center={c!r} diameter={d!r}")
+                continue
             if not (r <= x <= p["length_mm"] - r and r <= y <= p["width_mm"] - r):
                 raise ValueError(f"穴が底板からはみ出す: center={c!r} diameter={d!r}")
             if part_type == "l_bracket" and y + r > p["width_mm"] - p["thickness_mm"]:
@@ -189,8 +231,8 @@ def validate_params(p):
     bend_r = p.get("bend_radius_mm", 0)
     if not isinstance(bend_r, (int, float)) or isinstance(bend_r, bool) or bend_r < 0:
         raise ValueError(f"params.bend_radius_mm は非負の数値が必要: {bend_r!r}")
-    if part_type == "flat_panel" and bend_r > 0:
-        raise ValueError("flat_panel（曲げなし）に bend_radius_mm は指定できない")
+    if part_type != "l_bracket" and bend_r > 0:
+        raise ValueError(f"part_type {part_type}（曲げなし）に bend_radius_mm は指定できない")
     k_factor = p.get("k_factor", 0.5)
     if k_factor is not None and (not isinstance(k_factor, (int, float))
                                  or isinstance(k_factor, bool)
@@ -218,7 +260,7 @@ def validate_keepout_box(box):
 
 def bend_note(p):
     """曲げ R を付けられない理由。付けられる場合は None。"""
-    if p.get("part_type", "l_bracket") == "flat_panel":
+    if p.get("part_type", "l_bracket") != "l_bracket":
         return None
     r = p.get("bend_radius_mm", 0) or 0
     if r <= 0:
@@ -241,7 +283,19 @@ def build(p):
 
     length, width = p["length_mm"], p["width_mm"]
     t = p["thickness_mm"]
-    if p.get("part_type", "l_bracket") == "flat_panel":
+    part_type = p.get("part_type", "l_bracket")
+    if part_type == "round_flange":
+        part = Pos(length / 2, width / 2, t / 2) * Cylinder(
+            radius=length / 2, height=t)
+    elif part_type == "stepped_shaft":
+        part = None
+        for st in p["steps"]:
+            seg = Pos(length / 2, width / 2,
+                      (st["z_min_mm"] + st["z_max_mm"]) / 2) * Cylinder(
+                          radius=st["diameter_mm"] / 2,
+                          height=st["length_mm"])
+            part = seg if part is None else part + seg
+    elif part_type == "flat_panel":
         part = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
     else:
         height = p["height_mm"]
@@ -271,7 +325,7 @@ def _vec(v):
     return [round(float(v.X), 6), round(float(v.Y), 6), round(float(v.Z), 6)]
 
 
-def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
+def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=None):
     from build123d import Box, GeomType, Pos
     from OCP.BRepAdaptor import BRepAdaptor_Surface
 
@@ -289,12 +343,26 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
             cyl = adaptor.Cylinder()
             axis = cyl.Axis()
             loc, direction = axis.Location(), axis.Direction()
+            # 外向き円筒（外形・段）と内向き円筒（穴）は面法線と
+            # 軸から面中心への放射方向の内積の符号で分ける。
+            center = f.center()
+            try:
+                n = f.normal_at()
+                radial_dot = ((center.X - loc.X()) * n.X
+                              + (center.Y - loc.Y()) * n.Y
+                              + (center.Z - loc.Z()) * n.Z)
+            except Exception:
+                radial_dot = 0.0
+            fbb = f.bounding_box()
             cylinders.append({
                 "radius_mm": round(float(cyl.Radius()), 6),
                 "axis_location_mm": [round(loc.X(), 6), round(loc.Y(), 6), round(loc.Z(), 6)],
                 "axis_direction": [round(direction.X(), 6), round(direction.Y(), 6),
                                    round(direction.Z(), 6)],
                 "area_mm2": round(float(f.area), 6),
+                "outer": bool(radial_dot > 0),
+                "z_min_mm": round(float(fbb.min.Z), 6),
+                "z_max_mm": round(float(fbb.max.Z), 6),
             })
         elif gt == GeomType.PLANE:
             # 法線は面中心での法線。軸平行な面だけオフセットを集める。
@@ -335,6 +403,9 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
             continue
         if abs(d[2]) <= 0.999999:
             continue
+        if c.get("outer"):
+            # 外形・段の外向き円筒は穴ではない（段5f）。
+            continue
         # 軸位置は軸上の任意点。z=0 平面へ射影して中心を正規化する。
         s = -loc[2] / d[2]
         cx, cy = loc[0] + s * d[0], loc[1] + s * d[1]
@@ -346,7 +417,8 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
         }
 
     named_features = _named_features(
-        part_type, plane_faces, holes, hole_groups or [])
+        part_type, plane_faces, holes, hole_groups or [],
+        cylinders=cylinders, steps=steps or [])
 
     is_valid = shape.is_valid
     if callable(is_valid):
@@ -423,6 +495,10 @@ _PLANE_FEATURES = {
         ("end.x0", 0, -1, "min"),
         ("end.x1", 0, 1, "max"),
     ],
+    "round_flange": [
+        ("flange.bottom", 2, -1, "min"),
+        ("flange.top", 2, 1, "max"),
+    ],
     "flat_panel": [
         ("panel.bottom", 2, -1, "min"),
         ("panel.top", 2, 1, "max"),
@@ -434,7 +510,8 @@ _PLANE_FEATURES = {
 }
 
 
-def _named_features(part_type, plane_faces, measured_holes, hole_groups):
+def _named_features(part_type, plane_faces, measured_holes, hole_groups,
+                    cylinders=None, steps=None):
     """名前つき形状要素を実形状の測定から組み立てる（段5d）。
 
     平面は法線の向きと座標で特定し、穴グループは宣言中心・直径に
@@ -464,6 +541,75 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups):
             "point_mm": face["point_mm"],
             "area_mm2": face["area_mm2"],
         })
+    # 切削型（段5f）: フランジ外周・シャフト段の外向き円筒と、
+    # シャフト段境界の端面・肩面（shaft.face0..faceN）。
+    cylinders = cylinders or []
+    steps = steps or []
+
+    def axis_feature(name, cyl):
+        loc = cyl["axis_location_mm"]
+        d = cyl["axis_direction"]
+        center = None
+        if abs(d[2]) > 0.999999:
+            t = -loc[2] / d[2]
+            center = [round(loc[0] + t * d[0], 6), round(loc[1] + t * d[1], 6)]
+        return {
+            "name": name,
+            "kind": "hole_group",
+            "axes": [{
+                "center_mm": center,
+                "axis_direction": d,
+                "diameter_mm": round(cyl["radius_mm"] * 2.0, 6),
+                "z_min_mm": cyl.get("z_min_mm"),
+                "z_max_mm": cyl.get("z_max_mm"),
+            }],
+            "declared_center_count": 1,
+        }
+
+    outer_cyls = [c for c in cylinders
+                  if c.get("outer") and abs(c["axis_direction"][2]) > 0.999999]
+    if part_type == "round_flange" and outer_cyls:
+        # 外周は最大径の外向き円筒。
+        features.append(axis_feature(
+            "flange.outer", max(outer_cyls, key=lambda c: c["radius_mm"])))
+    if part_type == "stepped_shaft" and steps:
+        boundaries = [steps[0]["z_min_mm"]] + [st["z_max_mm"] for st in steps]
+        for i, z in enumerate(boundaries):
+            cands = [f for f in plane_faces
+                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
+                     and abs(f["point_mm"][2] - z) < 1e-6]
+            if not cands:
+                continue
+            face = max(cands, key=lambda f: f["area_mm2"])
+            features.append({
+                "name": f"shaft.face{i}",
+                "kind": "plane",
+                "normal": face["normal"],
+                "point_mm": face["point_mm"],
+                "area_mm2": face["area_mm2"],
+            })
+        used_cyls = set()
+        for st in steps:
+            match = None
+            best = None
+            for idx, c in enumerate(outer_cyls):
+                if idx in used_cyls:
+                    continue
+                # 段の特定は z 範囲の重なりと径の近さで行う。合否は
+                # judge.sigil が宣言帯と照合する。
+                overlap = min(c["z_max_mm"], st["z_max_mm"]) - max(
+                    c["z_min_mm"], st["z_min_mm"])
+                if overlap <= 0:
+                    continue
+                score = abs(c["radius_mm"] * 2.0 - st["diameter_mm"]) \
+                    - overlap
+                if best is None or score < best:
+                    best = score
+                    match = c
+                    match_idx = idx
+            if match is not None:
+                used_cyls.add(match_idx)
+                features.append(axis_feature(f"shaft:{st['id']}", match))
     holes_list = list(measured_holes.values())
     used_holes = set()
     for group in hole_groups:
@@ -508,18 +654,27 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups):
 # 判定は judge.sigil が仕様と照合する。ここでは宣言どおりに書くことと、
 # 読み戻した項目をそのまま返すことだけを行う。
 
-# 寸法id -> 付着する名前つき形状要素の対（線形距離寸法）。
+# 寸法id -> (種類, 付着する名前つき形状要素...)。
+# linear は2平面間の線形距離寸法、diameter は円筒面への直径寸法。
 _DIM_FEATURES = {
     "l_bracket": {
-        "flange_length": ("end.x0", "end.x1"),
-        "flange_width": ("base.front", "wall.outer"),
-        "height": ("base.bottom", "wall.top"),
-        "thickness": ("base.bottom", "base.top"),
+        "flange_length": ("linear", "end.x0", "end.x1"),
+        "flange_width": ("linear", "base.front", "wall.outer"),
+        "height": ("linear", "base.bottom", "wall.top"),
+        "thickness": ("linear", "base.bottom", "base.top"),
     },
     "flat_panel": {
-        "length": ("panel.edge_x0", "panel.edge_x1"),
-        "width": ("panel.edge_y0", "panel.edge_y1"),
-        "thickness": ("panel.bottom", "panel.top"),
+        "length": ("linear", "panel.edge_x0", "panel.edge_x1"),
+        "width": ("linear", "panel.edge_y0", "panel.edge_y1"),
+        "thickness": ("linear", "panel.bottom", "panel.top"),
+    },
+    "round_flange": {
+        "outer_diameter": ("diameter", "flange.outer"),
+        "flange_thickness": ("linear", "flange.bottom", "flange.top"),
+        "bore_diameter": ("diameter", "hole:bore"),
+    },
+    "stepped_shaft": {
+        # 全体長さの付着面は段数で変わるため export 側で組み立てる。
     },
 }
 
@@ -533,7 +688,7 @@ _GEOM_KIND_TO_OCCT = {
 _GEOM_OCCT_TO_KIND = {v: k for k, v in _GEOM_KIND_TO_OCCT.items()}
 
 
-def _named_face_map(part, part_type, hole_groups):
+def _named_face_map(part, part_type, hole_groups, steps=None):
     """名前つき形状要素 -> 実形状の面の一覧（平面は1面、穴は中心順）。
 
     特定の仕方は _named_features（測定）とそろえる（法線の向きと座標、
@@ -568,11 +723,23 @@ def _named_face_map(part, part_type, hole_groups):
             if abs(direction.Z()) <= 0.999999:
                 continue
             s = -loc.Z() / direction.Z()
+            center = f.center()
+            try:
+                n = f.normal_at()
+                radial_dot = ((center.X - loc.X()) * n.X
+                              + (center.Y - loc.Y()) * n.Y
+                              + (center.Z - loc.Z()) * n.Z)
+            except Exception:
+                radial_dot = 0.0
+            fbb = f.bounding_box()
             cylinders.append({
                 "face": f,
                 "center_mm": [loc.X() + s * direction.X(),
                               loc.Y() + s * direction.Y()],
                 "radius_mm": float(cyl.Radius()),
+                "outer": bool(radial_dot > 0),
+                "z_min_mm": float(fbb.min.Z),
+                "z_max_mm": float(fbb.max.Z),
             })
     result = {}
     picked = {}
@@ -599,7 +766,7 @@ def _named_face_map(part, part_type, hole_groups):
             match_idx = None
             best_d2 = None
             for idx, c in enumerate(cylinders):
-                if idx in used:
+                if idx in used or c.get("outer"):
                     continue
                 d2 = ((c["center_mm"][0] - center[0]) ** 2
                       + (c["center_mm"][1] - center[1]) ** 2)
@@ -611,6 +778,39 @@ def _named_face_map(part, part_type, hole_groups):
                 used.add(match_idx)
                 faces.append(match["face"])
         result[f"hole:{gid}"] = faces
+    # 切削型（段5f）の外向き円筒とシャフト段境界面。
+    outer_cyls = [c for c in cylinders if c.get("outer")]
+    if part_type == "round_flange" and outer_cyls:
+        result["flange.outer"] = [
+            max(outer_cyls, key=lambda c: c["radius_mm"])["face"]]
+    if part_type == "stepped_shaft" and steps:
+        boundaries = [steps[0]["z_min_mm"]] + [st["z_max_mm"] for st in steps]
+        for i, z in enumerate(boundaries):
+            cands = [f for f in plane_faces
+                     if abs(abs(f["normal"][2]) - 1.0) < 1e-6
+                     and abs(f["point_mm"][2] - z) < 1e-6]
+            if cands:
+                result[f"shaft.face{i}"] = [
+                    max(cands, key=lambda f: f["area_mm2"])["face"]]
+        used_outer = set()
+        for st in steps:
+            match = None
+            best = None
+            for idx, c in enumerate(outer_cyls):
+                if idx in used_outer:
+                    continue
+                overlap = min(c["z_max_mm"], st["z_max_mm"]) - max(
+                    c["z_min_mm"], st["z_min_mm"])
+                if overlap <= 0:
+                    continue
+                score = abs(c["radius_mm"] * 2.0 - st["diameter_mm"]) - overlap
+                if best is None or score < best:
+                    best = score
+                    match = c
+                    match_idx = idx
+            if match is not None:
+                used_outer.add(match_idx)
+                result[f"shaft:{st['id']}"] = [match["face"]]
     return result
 
 
@@ -655,7 +855,8 @@ def export_step_pmi(part, path, params):
 
     pmi = params.get("pmi") or {}
     part_type = params.get("part_type")
-    face_map = _named_face_map(part, part_type, params.get("holes"))
+    face_map = _named_face_map(part, part_type, params.get("holes"),
+                               params.get("steps"))
     unwritten = []
 
     doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
@@ -697,23 +898,95 @@ def export_step_pmi(part, path, params):
     for entry in dimensions:
         dim_id = entry.get("id")
         pair = dim_features.get(dim_id)
+        if part_type == "stepped_shaft" and dim_id == "overall_length":
+            continue
         if pair is None:
             unwritten.append({
                 "id": f"dimension:{dim_id}",
                 "reason": "付着面の対応が無い寸法idのためPMIに書いていない"})
             continue
-        first = labels_for(pair[0])
-        second = labels_for(pair[1])
-        if len(first) != 1 or len(second) != 1:
-            unwritten.append({
-                "id": f"dimension:{dim_id}",
-                "reason": f"付着面 {pair[0]} / {pair[1]} を特定できない"})
-            continue
         nominal, plus, minus = _pmi_tol_values(entry, f"寸法 {dim_id}")
-        add_dimension(
-            X.XCAFDimTolObjects_DimensionType_Location_LinearDistance,
-            nominal, plus, minus, first[0], second[0])
+        if pair[0] == "diameter":
+            faces = labels_for(pair[1])
+            if len(faces) != 1:
+                unwritten.append({
+                    "id": f"dimension:{dim_id}",
+                    "reason": f"付着面 {pair[1]} を特定できない"})
+                continue
+            add_dimension(
+                X.XCAFDimTolObjects_DimensionType_Size_Diameter,
+                nominal, plus, minus, faces[0])
+        else:
+            first = labels_for(pair[1])
+            second = labels_for(pair[2])
+            if len(first) != 1 or len(second) != 1:
+                unwritten.append({
+                    "id": f"dimension:{dim_id}",
+                    "reason": f"付着面 {pair[1]} / {pair[2]} を特定できない"})
+                continue
+            add_dimension(
+                X.XCAFDimTolObjects_DimensionType_Location_LinearDistance,
+                nominal, plus, minus, first[0], second[0])
         written_dimensions += 1
+
+    # シャフト全体長さと段ごとの径・長さ（段5f）。
+    # 段径の許容差は ISO 286 の偏差帯で、上限偏差は負になり得る。
+    # OCCT へ負の上限許容差を渡すと読み戻し値が壊れる実測のため
+    # （値が (基本寸法-下限偏差)/2 になり許容差が消えた）、PMI には
+    # 生成径（偏差帯の中点）を値とし、帯の半幅を上下許容差として
+    # 書く。寸法の許容限界（基本寸法+下限偏差〜+上限偏差）は同じで、
+    # judge.sigil がその形で照合する。
+    pmi_steps = pmi.get("steps") or []
+    if part_type == "stepped_shaft" and pmi_steps:
+        for entry in dimensions:
+            if entry.get("id") != "overall_length":
+                continue
+            first = labels_for("shaft.face0")
+            second = labels_for(f"shaft.face{len(pmi_steps)}")
+            if len(first) != 1 or len(second) != 1:
+                unwritten.append({
+                    "id": "dimension:overall_length",
+                    "reason": "付着面 shaft.face0 / 最終段境界面を特定できない"})
+                continue
+            nominal, plus, minus = _pmi_tol_values(entry, "寸法 overall_length")
+            add_dimension(
+                X.XCAFDimTolObjects_DimensionType_Location_LinearDistance,
+                nominal, plus, minus, first[0], second[0])
+            written_dimensions += 1
+        for index, st in enumerate(pmi_steps):
+            sid = st.get("id")
+            dia = st.get("diameter_mm") or {}
+            nominal = dia.get("nominal")
+            upper = dia.get("upper_deviation_mm")
+            lower = dia.get("lower_deviation_mm")
+            if not (_is_num(nominal) and _is_num(upper) and _is_num(lower)):
+                raise ValueError(f"pmi 段 {sid} の径・偏差は数値が必要")
+            faces = labels_for(f"shaft:{sid}")
+            if len(faces) != 1:
+                unwritten.append({
+                    "id": f"step_diameter:{sid}",
+                    "reason": f"付着面 shaft:{sid} を特定できない"})
+            else:
+                mid = float(nominal) + (float(upper) + float(lower)) / 2.0
+                half = (float(upper) - float(lower)) / 2.0
+                add_dimension(
+                    X.XCAFDimTolObjects_DimensionType_Size_Diameter,
+                    mid, half, half, faces[0])
+                written_dimensions += 1
+            length = st.get("length_mm") or {}
+            nominal_l, plus_l, minus_l = _pmi_tol_values(
+                length, f"段長さ {sid}")
+            first = labels_for(f"shaft.face{index}")
+            second = labels_for(f"shaft.face{index + 1}")
+            if len(first) != 1 or len(second) != 1:
+                unwritten.append({
+                    "id": f"step_length:{sid}",
+                    "reason": "段境界面を特定できない"})
+            else:
+                add_dimension(
+                    X.XCAFDimTolObjects_DimensionType_Location_LinearDistance,
+                    nominal_l, plus_l, minus_l, first[0], second[0])
+                written_dimensions += 1
 
     for group in pmi.get("holes") or []:
         gid = group.get("id")
@@ -813,7 +1086,8 @@ def export_step_pmi(part, path, params):
         material_tool.SetMaterial(
             root,
             TCollection_HAsciiString(str(material["name"])),
-            TCollection_HAsciiString("sheet"),
+            TCollection_HAsciiString(
+                "sheet" if part_type in ("l_bracket", "flat_panel") else "solid"),
             float(material["density_g_cm3"]),
             TCollection_HAsciiString("density"),
             TCollection_HAsciiString("POSITIVE_RATIO_MEASURE"))
@@ -1211,7 +1485,8 @@ def cmd_generate(request_path):
         "ok": True,
         "mode": "generate",
         "generated": quiet(measure, part, keepout_box,
-                           params.get("part_type"), params.get("holes")),
+                           params.get("part_type"), params.get("holes"),
+                           params.get("steps")),
         "bend_note": bend_note(params),
         "files": [],
         "readback": None,
@@ -1235,6 +1510,9 @@ def cmd_generate(request_path):
                 quiet(export_step, part, str(path))
             step_path = path
         elif o["format"] == "dxf":
+            if params.get("part_type") in ("round_flange", "stepped_shaft"):
+                result["dxf_error"] = "切削型にDXF（板金展開輪郭）は対象外のため書き出していない"
+                continue
             if params.get("k_factor", 0.5) is None and (params.get("bend_radius_mm") or 0) > 0:
                 # K が解決できていない（表の範囲外・明示宣言なし）場合は
                 # 既定値で代用して製造用DXFを書かない。判定側で未検証になる。
@@ -1258,7 +1536,8 @@ def cmd_generate(request_path):
         try:
             back = quiet(import_step, str(step_path))
             measured = quiet(measure, back, keepout_box,
-                             params.get("part_type"), params.get("holes"))
+                             params.get("part_type"), params.get("holes"),
+                             params.get("steps"))
             # 壊れた STEP は例外にならず空形状で返ることがある（実測）。
             if measured["solid_count"] == 0 or measured["face_count"] == 0:
                 result["readback_error"] = "STEP読み戻しで形状が得られなかった（空形状）"
@@ -1275,12 +1554,14 @@ def cmd_generate(request_path):
     return 0
 
 
-def cmd_measure(step_path, keepout_box=None, part_type=None, hole_groups=None):
+def cmd_measure(step_path, keepout_box=None, part_type=None, hole_groups=None,
+                steps=None):
     from build123d import import_step
 
     try:
         shape = quiet(import_step, str(step_path))
-        measured = quiet(measure, shape, keepout_box, part_type, hole_groups)
+        measured = quiet(measure, shape, keepout_box, part_type, hole_groups,
+                         steps)
         # 壊れた STEP は例外にならず空形状で返ることがある（実測）。
         if measured["solid_count"] == 0 or measured["face_count"] == 0:
             return fail("STEP読み戻し失敗: 形状が得られなかった（空形状）")
@@ -1766,6 +2047,7 @@ def main(argv=None):
     mea.add_argument("--keepout-box", help="keepout箱のJSON（min_mm/max_mm）")
     mea.add_argument("--part-type", help="部品型（名前つき形状要素の特定用、段5d）")
     mea.add_argument("--holes", help="穴グループのJSON（id/centers_mm/diameter_mm、段5d）")
+    mea.add_argument("--steps", help="シャフト段のJSON（id/diameter_mm/z範囲、段5f）")
     asm = sub.add_parser("assembly")
     asm.add_argument("--request", required=True)
     args = ap.parse_args(argv)
@@ -1776,7 +2058,9 @@ def main(argv=None):
             return cmd_assembly(args.request)
         keepout_box = json.loads(args.keepout_box) if args.keepout_box else None
         hole_groups = json.loads(args.holes) if args.holes else None
-        return cmd_measure(args.step, keepout_box, args.part_type, hole_groups)
+        steps = json.loads(args.steps) if args.steps else None
+        return cmd_measure(args.step, keepout_box, args.part_type, hole_groups,
+                           steps)
     except Exception as e:
         log(f"error: {type(e).__name__}: {e}")
         return fail(f"{type(e).__name__}: {e}")

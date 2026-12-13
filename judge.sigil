@@ -16,6 +16,10 @@ module judge
 // 段5eはAP242意味的PMIの読み戻し照合で、pmi宣言仕様だけを対象に
 // 寸法公差・幾何公差・データム・材料・検証特性・許容差符号を項目ごとに
 // 照合する（scope=stage5e、必須）。注記・図形PMIは書けず未検証。
+// 段5fは round_flange（取付座・円周穴配置）と stepped_shaft（段付き
+// 軸・ISO 286はめあい）の照合で、PCD・段径/段長さ・はめあい偏差を
+// 読み戻し測定と宣言の両面で見る。ISO 286の対応範囲と出典は
+// docs/spec-schema.md に明記し、範囲外は不合格にする。
 // 段5dは幾何公差（datums/geometric_tolerances）のモデル上検査で、
 // 付着先・データムの種類適合と公称幾何関係の矛盾を名前つき形状要素の
 // 測定で照合する（scope=stage5d、必須）。現物が公差内かは製造後検査の
@@ -568,7 +572,225 @@ fn wall_within_tol(mn: &List<JsonNode>, readback: Int, sn: &List<JsonNode>, thic
 // 現物が公差内かは製造後検査の領域で、scope=optional の unverified
 // として明示し、総合判定は落とさない（合格と偽らない）。
 
-fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -> String
+fn j_iso286_upper_um(nominal: Float, fit: String) -> Float
+  intent "ISO 286はめあい記号の上限偏差（µm）。対応外は 999999（段5f、対応範囲は docs/spec-schema.md）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut range_i = -1;
+  if nominal > 0.0 && nominal <= 3.0 { range_i = 0; }
+  if nominal > 3.0 && nominal <= 6.0 { range_i = 1; }
+  if nominal > 6.0 && nominal <= 10.0 { range_i = 2; }
+  if nominal > 10.0 && nominal <= 18.0 { range_i = 3; }
+  if nominal > 18.0 && nominal <= 30.0 { range_i = 4; }
+  if nominal > 30.0 && nominal <= 50.0 { range_i = 5; }
+  if nominal > 50.0 && nominal <= 80.0 { range_i = 6; }
+  if nominal > 80.0 && nominal <= 120.0 { range_i = 7; }
+  if range_i < 0 { return 999999.0; }
+  if fit == "H7" {
+    if range_i == 0 { return 10.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 21.0; }
+    if range_i == 5 { return 25.0; }
+    if range_i == 6 { return 30.0; }
+    if range_i == 7 { return 35.0; }
+  }
+  if fit == "f7" {
+    if range_i == 0 { return -6.0; }
+    if range_i == 1 { return -10.0; }
+    if range_i == 2 { return -13.0; }
+    if range_i == 3 { return -16.0; }
+    if range_i == 4 { return -20.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -30.0; }
+    if range_i == 7 { return -36.0; }
+  }
+  if fit == "g6" {
+    if range_i == 0 { return -2.0; }
+    if range_i == 1 { return -4.0; }
+    if range_i == 2 { return -5.0; }
+    if range_i == 3 { return -6.0; }
+    if range_i == 4 { return -7.0; }
+    if range_i == 5 { return -9.0; }
+    if range_i == 6 { return -10.0; }
+    if range_i == 7 { return -12.0; }
+  }
+  if fit == "h6" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "h7" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "k6" {
+    if range_i == 0 { return 6.0; }
+    if range_i == 1 { return 9.0; }
+    if range_i == 2 { return 10.0; }
+    if range_i == 3 { return 12.0; }
+    if range_i == 4 { return 15.0; }
+    if range_i == 5 { return 18.0; }
+    if range_i == 6 { return 21.0; }
+    if range_i == 7 { return 25.0; }
+  }
+  if fit == "m6" {
+    if range_i == 0 { return 8.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 21.0; }
+    if range_i == 5 { return 25.0; }
+    if range_i == 6 { return 30.0; }
+    if range_i == 7 { return 35.0; }
+  }
+  if fit == "n6" {
+    if range_i == 0 { return 10.0; }
+    if range_i == 1 { return 16.0; }
+    if range_i == 2 { return 19.0; }
+    if range_i == 3 { return 23.0; }
+    if range_i == 4 { return 28.0; }
+    if range_i == 5 { return 33.0; }
+    if range_i == 6 { return 39.0; }
+    if range_i == 7 { return 45.0; }
+  }
+  if fit == "p6" {
+    if range_i == 0 { return 12.0; }
+    if range_i == 1 { return 20.0; }
+    if range_i == 2 { return 24.0; }
+    if range_i == 3 { return 29.0; }
+    if range_i == 4 { return 35.0; }
+    if range_i == 5 { return 42.0; }
+    if range_i == 6 { return 51.0; }
+    if range_i == 7 { return 59.0; }
+  }
+  return 999999.0;
+}
+fn j_iso286_lower_um(nominal: Float, fit: String) -> Float
+  intent "ISO 286はめあい記号の下限偏差（µm）。対応外は 999999（段5f）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut range_i = -1;
+  if nominal > 0.0 && nominal <= 3.0 { range_i = 0; }
+  if nominal > 3.0 && nominal <= 6.0 { range_i = 1; }
+  if nominal > 6.0 && nominal <= 10.0 { range_i = 2; }
+  if nominal > 10.0 && nominal <= 18.0 { range_i = 3; }
+  if nominal > 18.0 && nominal <= 30.0 { range_i = 4; }
+  if nominal > 30.0 && nominal <= 50.0 { range_i = 5; }
+  if nominal > 50.0 && nominal <= 80.0 { range_i = 6; }
+  if nominal > 80.0 && nominal <= 120.0 { range_i = 7; }
+  if range_i < 0 { return 999999.0; }
+  if fit == "H7" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 0.0; }
+    if range_i == 2 { return 0.0; }
+    if range_i == 3 { return 0.0; }
+    if range_i == 4 { return 0.0; }
+    if range_i == 5 { return 0.0; }
+    if range_i == 6 { return 0.0; }
+    if range_i == 7 { return 0.0; }
+  }
+  if fit == "f7" {
+    if range_i == 0 { return -16.0; }
+    if range_i == 1 { return -22.0; }
+    if range_i == 2 { return -28.0; }
+    if range_i == 3 { return -34.0; }
+    if range_i == 4 { return -41.0; }
+    if range_i == 5 { return -50.0; }
+    if range_i == 6 { return -60.0; }
+    if range_i == 7 { return -71.0; }
+  }
+  if fit == "g6" {
+    if range_i == 0 { return -8.0; }
+    if range_i == 1 { return -12.0; }
+    if range_i == 2 { return -14.0; }
+    if range_i == 3 { return -17.0; }
+    if range_i == 4 { return -20.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -29.0; }
+    if range_i == 7 { return -34.0; }
+  }
+  if fit == "h6" {
+    if range_i == 0 { return -6.0; }
+    if range_i == 1 { return -8.0; }
+    if range_i == 2 { return -9.0; }
+    if range_i == 3 { return -11.0; }
+    if range_i == 4 { return -13.0; }
+    if range_i == 5 { return -16.0; }
+    if range_i == 6 { return -19.0; }
+    if range_i == 7 { return -22.0; }
+  }
+  if fit == "h7" {
+    if range_i == 0 { return -10.0; }
+    if range_i == 1 { return -12.0; }
+    if range_i == 2 { return -15.0; }
+    if range_i == 3 { return -18.0; }
+    if range_i == 4 { return -21.0; }
+    if range_i == 5 { return -25.0; }
+    if range_i == 6 { return -30.0; }
+    if range_i == 7 { return -35.0; }
+  }
+  if fit == "k6" {
+    if range_i == 0 { return 0.0; }
+    if range_i == 1 { return 1.0; }
+    if range_i == 2 { return 1.0; }
+    if range_i == 3 { return 1.0; }
+    if range_i == 4 { return 2.0; }
+    if range_i == 5 { return 2.0; }
+    if range_i == 6 { return 2.0; }
+    if range_i == 7 { return 3.0; }
+  }
+  if fit == "m6" {
+    if range_i == 0 { return 2.0; }
+    if range_i == 1 { return 4.0; }
+    if range_i == 2 { return 6.0; }
+    if range_i == 3 { return 7.0; }
+    if range_i == 4 { return 8.0; }
+    if range_i == 5 { return 9.0; }
+    if range_i == 6 { return 11.0; }
+    if range_i == 7 { return 13.0; }
+  }
+  if fit == "n6" {
+    if range_i == 0 { return 4.0; }
+    if range_i == 1 { return 8.0; }
+    if range_i == 2 { return 10.0; }
+    if range_i == 3 { return 12.0; }
+    if range_i == 4 { return 15.0; }
+    if range_i == 5 { return 17.0; }
+    if range_i == 6 { return 20.0; }
+    if range_i == 7 { return 23.0; }
+  }
+  if fit == "p6" {
+    if range_i == 0 { return 6.0; }
+    if range_i == 1 { return 12.0; }
+    if range_i == 2 { return 15.0; }
+    if range_i == 3 { return 18.0; }
+    if range_i == 4 { return 22.0; }
+    if range_i == 5 { return 26.0; }
+    if range_i == 6 { return 32.0; }
+    if range_i == 7 { return 37.0; }
+  }
+  return 999999.0;
+}
+
+
+fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>, step_ids: &List<String>) -> String
   intent "名前つき形状要素の種類（plane / hole / 空=存在しない）。型が定める表（段5d）"
   requires none
   ensures none
@@ -584,6 +806,22 @@ fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -
     planes.push("wall.top");
     planes.push("end.x0");
     planes.push("end.x1");
+  } else if part_type == "round_flange" {
+    planes.push("flange.bottom");
+    planes.push("flange.top");
+  } else if part_type == "stepped_shaft" {
+    let mut digits = empty_strings();
+    digits.push("0"); digits.push("1"); digits.push("2"); digits.push("3");
+    digits.push("4"); digits.push("5"); digits.push("6"); digits.push("7");
+    digits.push("8"); digits.push("9");
+    let mut fi = 0;
+    while fi <= step_ids.len() && fi < 10 {
+      match digits.get(fi) {
+        Some(d) => { planes.push(cat("shaft.face", d.clone())); }
+        None => {}
+      }
+      fi = fi + 1;
+    }
   } else if part_type == "flat_panel" {
     planes.push("panel.bottom");
     planes.push("panel.top");
@@ -594,6 +832,23 @@ fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>) -
   }
   if j_contains_str(&planes, feature.clone()) {
     return "plane";
+  }
+  if part_type == "round_flange" && feature == "flange.outer" {
+    return "hole";
+  }
+  if part_type == "stepped_shaft" {
+    let mut si = 0;
+    while si < step_ids.len() {
+      match step_ids.get(si) {
+        Some(sid) => {
+          if feature == cat("shaft:", sid.clone()) {
+            return "hole";
+          }
+        }
+        None => {}
+      }
+      si = si + 1;
+    }
   }
   let mut i = 0;
   while i < hole_ids.len() {
@@ -747,7 +1002,7 @@ fn j_face_hole_match(nodes: &List<JsonNode>, face: Int, center_x: Float, center_
     && fabs(arr_num(&nodes, center, 1) - center_y) <= j_pmi_eps();
 }
 
-fn j_dim_feature_pair(part_type: String, dim_id: String) -> List<String>
+fn j_dim_feature_pair(part_type: String, dim_id: String, step_count: Int) -> List<String>
   intent "寸法idが付着する名前つき形状要素の対（対応が無ければ空）"
   requires none
   ensures none
@@ -767,6 +1022,27 @@ fn j_dim_feature_pair(part_type: String, dim_id: String) -> List<String>
     } else if dim_id == "thickness" {
       pair.push("base.bottom");
       pair.push("base.top");
+    }
+  } else if part_type == "round_flange" {
+    if dim_id == "outer_diameter" {
+      pair.push("flange.outer");
+    } else if dim_id == "bore_diameter" {
+      pair.push("hole:bore");
+    } else if dim_id == "flange_thickness" {
+      pair.push("flange.bottom");
+      pair.push("flange.top");
+    }
+  } else if part_type == "stepped_shaft" {
+    if dim_id == "overall_length" && step_count >= 1 && step_count < 10 {
+      let mut digits = empty_strings();
+      digits.push("0"); digits.push("1"); digits.push("2"); digits.push("3");
+      digits.push("4"); digits.push("5"); digits.push("6"); digits.push("7");
+      digits.push("8"); digits.push("9");
+      pair.push("shaft.face0");
+      match digits.get(step_count) {
+        Some(d) => { pair.push(cat("shaft.face", d.clone())); }
+        None => {}
+      }
     }
   } else if part_type == "flat_panel" {
     if dim_id == "length" {
@@ -812,6 +1088,53 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let part_type = get_str(&sn, field_idx(&sn, sroot, "part_type"));
   let is_flat_panel = part_type == "flat_panel";
   let is_l_bracket = part_type == "l_bracket";
+  let is_flange = part_type == "round_flange";
+  let is_shaft = part_type == "stepped_shaft";
+  let is_machining = is_flange || is_shaft;
+  // steps 宣言（段5f）の平行リスト
+  let steps_decl = field_idx(&sn, sroot, "steps");
+  let step_items = arr_items(&sn, steps_decl);
+  let mut step_ids = empty_strings();
+  let mut step_nom = empty_floats();
+  let mut step_upper = empty_floats();
+  let mut step_lower = empty_floats();
+  let mut step_len_nom = empty_floats();
+  let mut step_len_plus = empty_floats();
+  let mut step_len_minus = empty_floats();
+  let mut step_z0 = empty_floats();
+  let mut step_total_len = 0.0;
+  let mut max_step_nom = 0.0;
+  let mut max_step_mid = 0.0;
+  let mut max_step_upper = 0.0;
+  let mut max_step_lower = 0.0;
+  let mut sti = 0;
+  while sti < step_items.len() {
+    let st = int_at(&step_items, sti);
+    let dia = field_idx(&sn, st, "diameter_mm");
+    let len_decl = field_idx(&sn, st, "length_mm");
+    let nom = num_field(&sn, dia, "nominal");
+    let upper = num_field(&sn, dia, "upper_deviation_mm");
+    let lower = num_field(&sn, dia, "lower_deviation_mm");
+    step_ids.push(get_str(&sn, field_idx(&sn, st, "id")));
+    step_nom.push(nom);
+    step_upper.push(upper);
+    step_lower.push(lower);
+    step_len_nom.push(num_field(&sn, len_decl, "nominal"));
+    step_len_plus.push(num_field(&sn, len_decl, "tol_plus"));
+    step_len_minus.push(num_field(&sn, len_decl, "tol_minus"));
+    step_z0.push(step_total_len);
+    step_total_len = step_total_len + num_field(&sn, len_decl, "nominal");
+    if nom > max_step_nom {
+      max_step_nom = nom;
+    }
+    let mid = nom + (upper + lower) / 2.0;
+    if sti == 0 || mid > max_step_mid {
+      max_step_mid = mid;
+      max_step_upper = upper;
+      max_step_lower = lower;
+    }
+    sti = sti + 1;
+  }
   let meas_ok = get_bool(&mn, field_idx(&mn, mroot, "ok"));
   let readback = field_idx(&mn, mroot, "readback");
   let has_readback = meas_ok && node_kind(&mn, readback) == 6;
@@ -823,10 +1146,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if field_idx(&sn, sroot, "part_type") >= 0 {
     pt_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "part_type"));
   }
-  if is_flat_panel || is_l_bracket {
+  if is_flat_panel || is_l_bracket || is_machining {
     add_jcheck(&mut checks, "part_type", "pass", "stage2", "部品型が宣言され、対応型である", pt_measured, pt_declared);
   } else {
-    add_jcheck(&mut checks, "part_type", "fail", "stage2", "part_type が未指定か未知の部品型（明示必須。l_bracket / flat_panel）", pt_measured, pt_declared);
+    add_jcheck(&mut checks, "part_type", "fail", "stage2", "part_type が未指定か未知の部品型（明示必須。l_bracket / flat_panel / round_flange / stepped_shaft）", pt_measured, pt_declared);
   }
 
   // --- 往復検査（stage2 必須） ---
@@ -885,10 +1208,18 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   // --- 外形寸法（stage2 必須） ---
   let mut dim_l = find_dim(&sn, sroot, "flange_length");
   let mut dim_w = find_dim(&sn, sroot, "flange_width");
-  let dim_h = find_dim(&sn, sroot, "height");
+  let mut dim_h = find_dim(&sn, sroot, "height");
   if is_flat_panel {
     dim_l = find_dim(&sn, sroot, "length");
     dim_w = find_dim(&sn, sroot, "width");
+  }
+  if is_flange {
+    dim_l = find_dim(&sn, sroot, "outer_diameter");
+    dim_w = find_dim(&sn, sroot, "outer_diameter");
+    dim_h = find_dim(&sn, sroot, "flange_thickness");
+  }
+  if is_shaft {
+    dim_h = find_dim(&sn, sroot, "overall_length");
   }
   let mut outer_measured = b_null(&mut b);
   if has_readback {
@@ -904,22 +1235,43 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if dim_h.found && !is_flat_panel {
     outer_declared_items.push(copy_node(&mut b, &sn, dim_h.node));
   }
+  if is_shaft && steps_decl >= 0 {
+    outer_declared_items.push(copy_node(&mut b, &sn, steps_decl));
+  }
   if is_flat_panel && thickness_decl_early >= 0 {
     outer_declared_items.push(copy_node(&mut b, &sn, thickness_decl_early));
   }
   let outer_declared = b_arr(&mut b, outer_declared_items);
-  let outer_dims_missing = !dim_l.found || !dim_w.found || (!is_flat_panel && !dim_h.found) || (is_flat_panel && thickness_decl_early < 0);
+  let mut outer_dims_missing = !dim_l.found || !dim_w.found || (!is_flat_panel && !dim_h.found) || (is_flat_panel && thickness_decl_early < 0);
+  if is_flange {
+    outer_dims_missing = !dim_l.found || !dim_h.found;
+  }
+  if is_shaft {
+    outer_dims_missing = step_items.len() < 2 || !dim_h.found;
+  }
   let mut outer_z_ok = false;
   if has_readback && is_flat_panel && thickness_decl_early >= 0 {
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), num_field(&sn, thickness_decl_early, "nominal"), num_field(&sn, thickness_decl_early, "tol_plus"), num_field(&sn, thickness_decl_early, "tol_minus"));
   } else if has_readback && dim_h.found {
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus);
   }
+  let mut outer_x_ok = false;
+  let mut outer_y_ok = false;
+  if has_readback && is_shaft && step_items.len() >= 2 {
+    // 外形 x/y は最大段の偏差帯（基本寸法+下限偏差〜+上限偏差）内か
+    outer_x_ok = arr_num(&mn, rb_bbox, 0) >= max_step_mid + (max_step_lower - max_step_upper) / 2.0 - eps()
+      && arr_num(&mn, rb_bbox, 0) <= max_step_mid + (max_step_upper - max_step_lower) / 2.0 + eps();
+    outer_y_ok = arr_num(&mn, rb_bbox, 1) >= max_step_mid + (max_step_lower - max_step_upper) / 2.0 - eps()
+      && arr_num(&mn, rb_bbox, 1) <= max_step_mid + (max_step_upper - max_step_lower) / 2.0 + eps();
+  } else if has_readback {
+    outer_x_ok = within_tol(arr_num(&mn, rb_bbox, 0), dim_l.nominal, dim_l.plus, dim_l.minus);
+    outer_y_ok = within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus);
+  }
   if outer_dims_missing {
-    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "部品型に必要な寸法id（l_bracket: flange_length/flange_width/height、flat_panel: length/width と material.thickness_mm）が宣言に無い", outer_measured, outer_declared);
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "部品型に必要な寸法id（l_bracket: flange_length/flange_width/height、flat_panel: length/width と material.thickness_mm、round_flange: outer_diameter/flange_thickness、stepped_shaft: overall_length と steps）が宣言に無い", outer_measured, outer_declared);
   } else if !has_readback {
     add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻し測定が無いため外形を照合できない", outer_measured, outer_declared);
-  } else if within_tol(arr_num(&mn, rb_bbox, 0), dim_l.nominal, dim_l.plus, dim_l.minus) && within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus) && outer_z_ok {
+  } else if outer_x_ok && outer_y_ok && outer_z_ok {
     add_jcheck(&mut checks, "outer_dimensions", "pass", "stage2", "読み戻した外形寸法が宣言公差内である", outer_measured, outer_declared);
   } else {
     add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻した外形寸法が宣言公差の外である", outer_measured, outer_declared);
@@ -957,7 +1309,27 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if thickness_decl >= 0 {
     thick_declared = copy_node(&mut b, &sn, thickness_decl);
   }
-  if thickness_decl < 0 {
+  if is_machining && thickness_decl >= 0 {
+    add_jcheck(&mut checks, "thickness", "fail", "stage2", "切削型（round_flange/stepped_shaft）に material.thickness_mm（板厚）が宣言されている（型と宣言の不一致）", thick_measured, thick_declared);
+  } else if is_shaft {
+    let shaft_thick_declared = b_null(&mut b);
+    add_jcheck(&mut checks, "thickness", "unverified", "optional", "stepped_shaft に板厚は無いため対象外（段径・段長さは shaft_steps で照合する）", thick_measured, shaft_thick_declared);
+  } else if is_flange {
+    let flange_thick_decl = find_dim(&sn, sroot, "flange_thickness");
+    let mut flange_thick_declared = b_null(&mut b);
+    if flange_thick_decl.found {
+      flange_thick_declared = copy_node(&mut b, &sn, flange_thick_decl.node);
+    }
+    if !flange_thick_decl.found {
+      add_jcheck(&mut checks, "thickness", "fail", "stage2", "flange_thickness 寸法が宣言に無い", thick_measured, flange_thick_declared);
+    } else if !has_readback {
+      add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻し測定が無いためフランジ厚さを照合できない", thick_measured, flange_thick_declared);
+    } else if within_tol(arr_num(&mn, rb_bbox, 2), flange_thick_decl.nominal, flange_thick_decl.plus, flange_thick_decl.minus) {
+      add_jcheck(&mut checks, "thickness", "pass", "stage2", "読み戻したフランジ厚さ（外形 z）が flange_thickness 寸法の宣言公差内である", thick_measured, flange_thick_declared);
+    } else {
+      add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻したフランジ厚さが flange_thickness 寸法の宣言公差の外である", thick_measured, flange_thick_declared);
+    }
+  } else if thickness_decl < 0 {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "material.thickness_mm が宣言に無い", thick_measured, thick_declared);
   } else if !has_readback || !is_num(&mn, thick_value_idx) {
     add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻しから板厚を測定できていない", thick_measured, thick_declared);
@@ -1100,6 +1472,254 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       add_jcheck(&mut checks, "hole_diameter", "pass", "stage2", "読み戻した穴径（円筒半径の2倍）が宣言公差内である", holes_measured2, holes_declared2);
     } else {
       add_jcheck(&mut checks, "hole_diameter", "fail", "stage2", "読み戻した穴径が宣言公差の外、または穴数が一致しない", holes_measured2, holes_declared2);
+    }
+  }
+
+  // --- 円周穴配置 PCD（段5f、round_flange は stage2 必須） ---
+  let mut bolt_measured = b_null(&mut b);
+  if has_readback {
+    bolt_measured = copy_node(&mut b, &mn, field_idx(&mn, readback, "holes"));
+  }
+  let mut bolt_declared = b_null(&mut b);
+  if holes_decl >= 0 {
+    bolt_declared = copy_node(&mut b, &sn, holes_decl);
+  }
+  if !is_flange {
+    add_jcheck(&mut checks, "bolt_circle", "unverified", "optional", "round_flange でないため円周穴配置（PCD）の照合は未検証", bolt_measured, bolt_declared);
+  } else {
+    let outer_dim = find_dim(&sn, sroot, "outer_diameter");
+    let fc = outer_dim.nominal / 2.0;
+    let mut bolt_problem = "";
+    let mut bolt_group = -1;
+    let mut bolt_start = 0;
+    let mut cumulative = 0;
+    let mut bgi = 0;
+    while bgi < hole_groups.len() {
+      let g = int_at(&hole_groups, bgi);
+      let count = arr_items(&sn, field_idx(&sn, g, "centers_mm")).len();
+      if get_str(&sn, field_idx(&sn, g, "id")) == "bolt_holes" {
+        bolt_group = g;
+        bolt_start = cumulative;
+      }
+      cumulative = cumulative + count;
+      bgi = bgi + 1;
+    }
+    if bolt_group < 0 {
+      bolt_problem = "必須穴グループ bolt_holes が宣言に無い";
+    } else if field_idx(&sn, bolt_group, "bolt_circle_diameter_mm") < 0 {
+      bolt_problem = "bolt_holes に bolt_circle_diameter_mm（PCD）が宣言されていない";
+    } else if !has_readback {
+      bolt_problem = "読み戻し測定が無いため円周穴配置を照合できない";
+    } else {
+      let pcd_decl = field_idx(&sn, bolt_group, "bolt_circle_diameter_mm");
+      let pcd_nom = num_field(&sn, pcd_decl, "nominal");
+      let pcd_plus = num_field(&sn, pcd_decl, "tol_plus");
+      let pcd_minus = num_field(&sn, pcd_decl, "tol_minus");
+      let bolt_postol = num_field(&sn, bolt_group, "position_tol_mm");
+      let bolt_count = arr_items(&sn, field_idx(&sn, bolt_group, "centers_mm")).len();
+      if bolt_count < 3 {
+        bolt_problem = "bolt_holes の円周穴は3つ以上が必要";
+      }
+      let mut sum_x = 0.0;
+      let mut sum_y = 0.0;
+      let mut min_chord = 0.0;
+      let mut max_chord = 0.0;
+      let mut bi = 0;
+      while bi < bolt_count {
+        let m = int_at(&matched, bolt_start + bi);
+        if m < 0 {
+          if bolt_problem == "" {
+            bolt_problem = "bolt_holes の宣言中心に対応する測定穴が無い";
+          }
+        } else {
+          let cx = float_at(&mx, m);
+          let cy = float_at(&my, m);
+          sum_x = sum_x + cx;
+          sum_y = sum_y + cy;
+          let dist = j_sqrt((cx - fc) * (cx - fc) + (cy - fc) * (cy - fc));
+          if !within_tol(dist * 2.0, pcd_nom, pcd_plus, pcd_minus) && bolt_problem == "" {
+            bolt_problem = "測定した円周穴中心のPCD（中心からの距離の2倍）が宣言公差の外である";
+          }
+          let mut nearest = 0.0;
+          let mut has_nearest = false;
+          let mut bj = 0;
+          while bj < bolt_count {
+            if bj != bi {
+              let m2 = int_at(&matched, bolt_start + bj);
+              if m2 >= 0 {
+                let ex = float_at(&mx, m2) - cx;
+                let ey = float_at(&my, m2) - cy;
+                let chord = j_sqrt(ex * ex + ey * ey);
+                if !has_nearest || chord < nearest {
+                  nearest = chord;
+                  has_nearest = true;
+                }
+              }
+            }
+            bj = bj + 1;
+          }
+          if bi == 0 || nearest < min_chord {
+            min_chord = nearest;
+          }
+          if bi == 0 || nearest > max_chord {
+            max_chord = nearest;
+          }
+        }
+        bi = bi + 1;
+      }
+      if bolt_count >= 3 && bolt_problem == "" {
+        let n = to_float(bolt_count);
+        if fabs(sum_x / n - fc) > bolt_postol + eps() || fabs(sum_y / n - fc) > bolt_postol + eps() {
+          bolt_problem = "測定した円周穴の重心がフランジ中心と一致しない（円周等間隔でない）";
+        } else if max_chord - min_chord > bolt_postol * 2.0 + eps() {
+          bolt_problem = "測定した円周穴の最近傍弦長がそろっていない（円周等間隔でない）";
+        }
+      }
+    }
+    if bolt_problem == "" {
+      add_jcheck(&mut checks, "bolt_circle", "pass", "stage2", "測定した円周穴中心がPCD宣言公差内の円周上に等間隔に並ぶ", bolt_measured, bolt_declared);
+    } else {
+      add_jcheck(&mut checks, "bolt_circle", "fail", "stage2", bolt_problem.clone(), bolt_measured, bolt_declared);
+    }
+  }
+
+  // --- 段径・段長さ（段5f、stepped_shaft は stage2 必須） ---
+  let mut steps_measured = b_null(&mut b);
+  if has_readback {
+    steps_measured = copy_node(&mut b, &mn, field_idx(&mn, readback, "named_features"));
+  }
+  let mut steps_declared = b_null(&mut b);
+  if steps_decl >= 0 {
+    steps_declared = copy_node(&mut b, &sn, steps_decl);
+  }
+  if !is_shaft {
+    add_jcheck(&mut checks, "shaft_steps", "unverified", "optional", "stepped_shaft でないため段径・段長さの照合は未検証", steps_measured, steps_declared);
+  } else {
+    let mut step_problem = "";
+    if step_items.len() < 2 {
+      step_problem = "stepped_shaft には steps（2段以上）が必要";
+    } else if dx.len() > 0 {
+      step_problem = "stepped_shaft に holes が宣言されている（型と宣言の不一致）";
+    } else if !has_readback {
+      step_problem = "読み戻し測定が無いため段径・段長さを照合できない";
+    } else {
+      let overall_dim = find_dim(&sn, sroot, "overall_length");
+      if overall_dim.found && fabs(step_total_len - overall_dim.nominal) > 0.000000001 {
+        step_problem = "steps の長さ合計が overall_length の基本寸法と一致しない";
+      }
+      let mut si2 = 0;
+      while si2 < step_ids.len() {
+        let sid = j_str_at(&step_ids, si2);
+        let named = j_find_named(&mn, readback, cat("shaft:", sid.clone()));
+        if named < 0 {
+          if step_problem == "" {
+            step_problem = cat("段の形状要素を実形状から特定できなかった: shaft:", sid.clone());
+          }
+        } else {
+          let axes = arr_items(&mn, field_idx(&mn, named, "axes"));
+          if axes.len() != 1 {
+            if step_problem == "" {
+              step_problem = cat("段の軸測定が1つでない: shaft:", sid.clone());
+            }
+          } else {
+            let axis = int_at(&axes, 0);
+            let meas_dia = num_field(&mn, axis, "diameter_mm");
+            let nom = float_at(&step_nom, si2);
+            let upper = float_at(&step_upper, si2);
+            let lower = float_at(&step_lower, si2);
+            if (meas_dia < nom + lower - eps() || meas_dia > nom + upper + eps()) && step_problem == "" {
+              step_problem = cat("測定した段径がはめあい偏差帯の外である: shaft:", sid.clone());
+            }
+            let z_min = num_field(&mn, axis, "z_min_mm");
+            let z_max = num_field(&mn, axis, "z_max_mm");
+            if !within_tol(z_max - z_min, float_at(&step_len_nom, si2), float_at(&step_len_plus, si2), float_at(&step_len_minus, si2)) && step_problem == "" {
+              step_problem = cat("測定した段長さが宣言公差の外である: shaft:", sid.clone());
+            }
+            if fabs(z_min - float_at(&step_z0, si2)) > 0.001 && step_problem == "" {
+              step_problem = cat("測定した段の開始位置（z）が段長さの積み上げと一致しない: shaft:", sid.clone());
+            }
+            let center = field_idx(&mn, axis, "center_mm");
+            if (fabs(arr_num(&mn, center, 0) - max_step_nom / 2.0) > 0.001 || fabs(arr_num(&mn, center, 1) - max_step_nom / 2.0) > 0.001) && step_problem == "" {
+              step_problem = cat("測定した段軸の中心がシャフト中心と一致しない: shaft:", sid.clone());
+            }
+          }
+        }
+        si2 = si2 + 1;
+      }
+    }
+    if step_problem == "" {
+      add_jcheck(&mut checks, "shaft_steps", "pass", "stage2", "測定した段ごとの径がはめあい偏差帯内、段長さと開始位置が宣言と一致する", steps_measured, steps_declared);
+    } else {
+      add_jcheck(&mut checks, "shaft_steps", "fail", "stage2", step_problem.clone(), steps_measured, steps_declared);
+    }
+  }
+
+  // --- ISO 286 はめあい（段5f、切削型は stage2 必須） ---
+  let mut fit_measured = b_null(&mut b);
+  let mut fit_declared = b_null(&mut b);
+  if is_shaft && steps_decl >= 0 {
+    fit_declared = copy_node(&mut b, &sn, steps_decl);
+  } else if holes_decl >= 0 {
+    fit_declared = copy_node(&mut b, &sn, holes_decl);
+  }
+  if !is_machining {
+    add_jcheck(&mut checks, "iso286_fit", "unverified", "optional", "切削型でないためISO 286はめあいの照合は未検証", fit_measured, fit_declared);
+  } else {
+    let mut fit_problem = "";
+    let mut fit_seen = false;
+    // 穴グループの fit 宣言（フランジ中央穴など）
+    let mut fgi = 0;
+    while fgi < hole_groups.len() {
+      let g = int_at(&hole_groups, fgi);
+      let fit_idx = field_idx(&sn, g, "fit");
+      if fit_idx >= 0 {
+        fit_seen = true;
+        let fit = get_str(&sn, fit_idx);
+        let dia_decl = field_idx(&sn, g, "diameter_mm");
+        let nom = num_field(&sn, dia_decl, "nominal");
+        let iso_upper = j_iso286_upper_um(nom, fit.clone());
+        let iso_lower = j_iso286_lower_um(nom, fit.clone());
+        if iso_upper > 900000.0 || iso_lower > 900000.0 {
+          if fit_problem == "" {
+            fit_problem = cat3("holes ", get_str(&sn, field_idx(&sn, g, "id")), cat(" のはめあい記号が対応範囲外: ", cat(fit.clone(), "（対応は H7/f7/g6/h6/h7/k6/m6/n6/p6、基本寸法は120mm以下。範囲外は未検証のため受け付けない）")));
+          }
+        } else if fabs(num_field(&sn, dia_decl, "tol_plus") * 1000.0 - iso_upper) > 0.001
+          || fabs((0.0 - num_field(&sn, dia_decl, "tol_minus")) * 1000.0 - iso_lower) > 0.001 {
+          if fit_problem == "" {
+            fit_problem = cat3("holes ", get_str(&sn, field_idx(&sn, g, "id")), cat(" の径公差が ISO 286 記号 ", cat(fit.clone(), " から計算した偏差帯と一致しない")));
+          }
+        }
+      }
+      fgi = fgi + 1;
+    }
+    // 段の fit 宣言（シャフト）
+    let mut fsi = 0;
+    while fsi < step_items.len() {
+      let st = int_at(&step_items, fsi);
+      let dia = field_idx(&sn, st, "diameter_mm");
+      let fit = get_str(&sn, field_idx(&sn, dia, "fit"));
+      fit_seen = true;
+      let nom = float_at(&step_nom, fsi);
+      let iso_upper = j_iso286_upper_um(nom, fit.clone());
+      let iso_lower = j_iso286_lower_um(nom, fit.clone());
+      if iso_upper > 900000.0 || iso_lower > 900000.0 {
+        if fit_problem == "" {
+          fit_problem = cat3("steps ", j_str_at(&step_ids, fsi), cat(" のはめあい記号が対応範囲外: ", cat(fit.clone(), "（対応は H7/f7/g6/h6/h7/k6/m6/n6/p6、基本寸法は120mm以下。範囲外は未検証のため受け付けない）")));
+        }
+      } else if fabs(float_at(&step_upper, fsi) * 1000.0 - iso_upper) > 0.001
+        || fabs(float_at(&step_lower, fsi) * 1000.0 - iso_lower) > 0.001 {
+        if fit_problem == "" {
+          fit_problem = cat3("steps ", j_str_at(&step_ids, fsi), cat(" の偏差が ISO 286 記号 ", cat(fit.clone(), " から計算した偏差と一致しない")));
+        }
+      }
+      fsi = fsi + 1;
+    }
+    if fit_problem != "" {
+      add_jcheck(&mut checks, "iso286_fit", "fail", "stage2", fit_problem.clone(), fit_measured, fit_declared);
+    } else if !fit_seen {
+      add_jcheck(&mut checks, "iso286_fit", "unverified", "optional", "はめあい記号（fit）が宣言されていないためISO 286偏差の照合は未検証", fit_measured, fit_declared);
+    } else {
+      add_jcheck(&mut checks, "iso286_fit", "pass", "stage2", "宣言したはめあい記号から計算したISO 286偏差が宣言偏差・径公差と一致する（対応範囲は docs/spec-schema.md）", fit_measured, fit_declared);
     }
   }
 
@@ -1277,8 +1897,8 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         k_scope = "stage3";
       }
       add_jcheck(&mut checks, "k_factor", "unverified", k_scope, "material.k_factor の明示宣言が無いため、カタログのK係数を既定値として使わない（K・DXF展開は未検証）", k_measured, k_declared_node);
-    } else if catalog_k_status == "not_applicable" && is_flat_panel && k_decl >= 0 {
-      add_jcheck(&mut checks, "k_factor", "fail", "stage3", "part_type flat_panel（曲げなし）に material.k_factor が宣言されている（型と宣言の不一致）", k_measured, k_declared_node);
+    } else if catalog_k_status == "not_applicable" && (is_flat_panel || is_machining) && k_decl >= 0 {
+      add_jcheck(&mut checks, "k_factor", "fail", "stage3", "曲げの無い部品型（flat_panel/round_flange/stepped_shaft）に material.k_factor が宣言されている（型と宣言の不一致）", k_measured, k_declared_node);
     } else if catalog_k_status == "not_applicable" {
       add_jcheck(&mut checks, "k_factor", "unverified", "optional", "曲げが無いためK係数は対象外または未使用", k_measured, k_declared_node);
     } else {
@@ -1482,10 +2102,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   }
   if flange_min_idx < 0 {
     add_jcheck(&mut checks, "mfg_flange_min", "unverified", "optional", "最小フランジの規則が未宣言のため検査は未検証", flange_measured, rules_declared_flange);
-  } else if is_flat_panel {
+  } else if is_flat_panel || is_machining {
     mfg_any_declared = true;
     mfg_any_fail = true;
-    add_jcheck(&mut checks, "mfg_flange_min", "fail", "stage3", "flat_panel（曲げなし）に flange_min_mm が宣言されている（型と規則の不一致）", flange_measured, rules_declared_flange);
+    add_jcheck(&mut checks, "mfg_flange_min", "fail", "stage3", "L字ブラケット以外の部品型に flange_min_mm（脚長規則）が宣言されている（型と規則の不一致）", flange_measured, rules_declared_flange);
   } else {
     mfg_any_declared = true;
     if !has_readback {
@@ -1502,7 +2122,28 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut wall_measured = b_null(&mut b);
   let mut wall_value = 0.0;
   let mut has_wall_value = false;
-  if has_readback && is_num(&mn, thick_value_idx) {
+  if has_readback && is_flange {
+    wall_value = arr_num(&mn, rb_bbox, 2);
+    has_wall_value = true;
+    wall_measured = b_num(&mut b, wall_value);
+  } else if has_readback && is_shaft {
+    let mut wsi = 0;
+    while wsi < step_ids.len() {
+      let named = j_find_named(&mn, readback, cat("shaft:", j_str_at(&step_ids, wsi)));
+      let axes = arr_items(&mn, field_idx(&mn, named, "axes"));
+      if axes.len() == 1 {
+        let dia = num_field(&mn, int_at(&axes, 0), "diameter_mm");
+        if !has_wall_value || dia < wall_value {
+          wall_value = dia;
+        }
+        has_wall_value = true;
+      }
+      wsi = wsi + 1;
+    }
+    if has_wall_value {
+      wall_measured = b_num(&mut b, wall_value);
+    }
+  } else if has_readback && is_num(&mn, thick_value_idx) {
     wall_value = get_num(&mn, thick_value_idx);
     has_wall_value = true;
     let wall_idx2 = field_idx(&mn, readback, "wall_thickness_mm");
@@ -1517,9 +2158,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     mfg_any_declared = true;
     if !has_wall_value {
       mfg_any_fail = true;
-      add_jcheck(&mut checks, "mfg_wall_min", "fail", "stage3", "読み戻し板厚の測定が得られていない", wall_measured, rules_declared_wall);
+      add_jcheck(&mut checks, "mfg_wall_min", "fail", "stage3", "読み戻し肉厚（板厚/フランジ厚さ/最小段径）の測定が得られていない", wall_measured, rules_declared_wall);
     } else if wall_value >= get_num(&sn, wall_min_idx) - eps() {
-      add_jcheck(&mut checks, "mfg_wall_min", "pass", "stage3", "読み戻した最小肉厚が製造規則の下限以上である", wall_measured, rules_declared_wall);
+      add_jcheck(&mut checks, "mfg_wall_min", "pass", "stage3", "読み戻した最小肉厚（板厚/フランジ厚さ/最小段径）が製造規則の下限以上である", wall_measured, rules_declared_wall);
     } else {
       mfg_any_fail = true;
       add_jcheck(&mut checks, "mfg_wall_min", "fail", "stage3", "読み戻した最小肉厚が製造規則の下限未満である", wall_measured, rules_declared_wall);
@@ -1560,7 +2201,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if effects_decl >= 0 {
     dxf_declared_node = copy_node(&mut b, &sn, effects_decl);
   }
-  if !dxf_declared {
+  if dxf_declared && is_machining {
+    add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "切削型（round_flange/stepped_shaft）に dxf 書き出しが宣言されている（展開図は板金型のみ。型と宣言の不一致）", dxf_measured, dxf_declared_node);
+  } else if !dxf_declared {
     add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "optional", "dxf が書き出し形式に宣言されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
   } else if has_catalog_ref && is_l_bracket && k_decl_mismatch {
     add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "明示宣言したK係数が材料カタログと食い違うためDXF展開輪郭を合格としない", dxf_measured, dxf_declared_node);
@@ -1710,7 +2353,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
         problems.push("zone: diameter（直径公差域）の明示が必要");
       }
-      let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids);
+      let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids, &step_ids);
       if fkind == "" {
         problems.push(cat("feature が型の名前つき形状要素に無い: ", gfeature.clone()));
       } else if known_kind {
@@ -1751,7 +2394,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           datum_kinds.push("");
         } else {
           let dfeature = get_str(&sn, field_idx(&sn, decl, "feature"));
-          let dkind = j_feature_kind(part_type.clone(), dfeature.clone(), &geo_hole_ids);
+          let dkind = j_feature_kind(part_type.clone(), dfeature.clone(), &geo_hole_ids, &step_ids);
           if dkind == "" {
             problems.push(cat3("データム ", ref_id.clone(), cat(" の feature が型の名前つき形状要素に無い: ", dfeature.clone())));
           }
@@ -1759,11 +2402,14 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
             problems.push("データムが付着先自身を指している");
           }
           if known_kind && dkind != "" {
-            if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position") && dkind != "plane" {
+            if (gkind == "parallelism" || gkind == "position") && dkind != "plane" {
               problems.push(cat("データムは平面でなければならない: ", ref_id.clone()));
             }
+            if gkind == "perpendicularity" && dkind != "plane" && dkind != "hole" {
+              problems.push(cat("データムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone()));
+            }
             if gkind == "coaxiality" && dkind != "hole" {
-              problems.push(cat("データムは穴（hole:<穴id>）でなければならない: ", ref_id.clone()));
+              problems.push(cat("データムは軸（穴・段・外周）でなければならない: ", ref_id.clone()));
             }
           }
           datum_feature_names.push(dfeature);
@@ -1841,11 +2487,42 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
             let dm = int_at(&datum_meas_nodes, 0);
             if dm >= 0 {
               let d_normal = field_idx(&mn, dm, "normal");
-              if fkind == "plane" {
+              let d_axes = arr_items(&mn, field_idx(&mn, dm, "axes"));
+              let datum_is_axis = get_str(&mn, field_idx(&mn, dm, "kind")) == "hole_group";
+              if fkind == "plane" && datum_is_axis {
+                if d_axes.len() == 0 {
+                  problems.push("直角度のデータム軸が測定できていない");
+                } else {
+                  let d_dir = field_idx(&mn, int_at(&d_axes, 0), "axis_direction");
+                  relation_dot = fabs(j_vec_dot(&mn, f_normal, d_dir));
+                  has_relation_dot = true;
+                  if relation_dot < 0.999999 {
+                    problems.push("直角度の付着面の法線がデータム軸と公称で平行でない（面が軸に直角でない）");
+                  }
+                }
+              } else if fkind == "plane" {
                 relation_dot = fabs(j_vec_dot(&mn, f_normal, d_normal));
                 has_relation_dot = true;
                 if relation_dot > 0.000001 {
                   problems.push("直角度の付着面がデータム面と公称で直角でない");
+                }
+              } else if fkind == "hole" && datum_is_axis {
+                if f_axes.len() == 0 || d_axes.len() == 0 {
+                  problems.push("直角度の軸が測定できていない");
+                }
+                let d_dir = field_idx(&mn, int_at(&d_axes, 0), "axis_direction");
+                let mut ai = 0;
+                while ai < f_axes.len() {
+                  let axis_dir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
+                  let dot_v = fabs(j_vec_dot(&mn, axis_dir, d_dir));
+                  if !has_relation_dot || dot_v > relation_dot {
+                    relation_dot = dot_v;
+                  }
+                  has_relation_dot = true;
+                  if dot_v > 0.000001 {
+                    problems.push("直角度の付着先の軸がデータム軸と公称で直角でない");
+                  }
+                  ai = ai + 1;
                 }
               } else if fkind == "hole" {
                 if f_axes.len() == 0 {
@@ -2151,10 +2828,50 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       let minus = float_at(&pmi_dim_minus, pdi);
       let declared_node = copy_node(&mut b, &sn, int_at(&pmi_dim_nodes, pdi));
       let check_id = cat("pmi_dimension:", dim_id.clone());
-      let pair = j_dim_feature_pair(part_type.clone(), dim_id.clone());
-      if pair.len() != 2 {
+      let pair = j_dim_feature_pair(part_type.clone(), dim_id.clone(), step_items.len());
+      if pair.len() == 0 {
         let pm = b_null(&mut b);
         add_jcheck(&mut checks, check_id, "unverified", "stage5e", "付着面の対応が無い寸法idのためPMIに書けず未検証（合格と偽らない）", pm, declared_node);
+      } else if pair.len() == 1 {
+        expected_pmi_dims = expected_pmi_dims + 1;
+        sign_lower.push(0.0 - minus);
+        sign_upper.push(plus);
+        let named_axis = j_find_named(&mn, readback, j_str_at(&pair, 0));
+        let axis_items = arr_items(&mn, field_idx(&mn, named_axis, "axes"));
+        let mut axis_cx = 0.0;
+        let mut axis_cy = 0.0;
+        if axis_items.len() == 1 {
+          let center = field_idx(&mn, int_at(&axis_items, 0), "center_mm");
+          axis_cx = arr_num(&mn, center, 0);
+          axis_cy = arr_num(&mn, center, 1);
+        }
+        let mut found = -1;
+        let mut mi2 = 0;
+        while mi2 < pmi_dims_meas.len() && found < 0 {
+          if !bool_at(&used_pmi_dims, mi2) {
+            let cand = int_at(&pmi_dims_meas, mi2);
+            let first_faces = arr_items(&mn, field_idx(&mn, cand, "first"));
+            let second_faces = arr_items(&mn, field_idx(&mn, cand, "second"));
+            if get_str(&mn, field_idx(&mn, cand, "type")) == "diameter"
+              && fabs(num_field(&mn, cand, "value_mm") - nominal) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_plus_mm") - plus) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_minus_mm") - minus) <= j_pmi_eps()
+              && first_faces.len() == 1 && second_faces.len() == 0
+              && axis_items.len() == 1
+              && j_face_hole_match(&mn, int_at(&first_faces, 0), axis_cx, axis_cy, nominal) {
+              found = mi2;
+            }
+          }
+          mi2 = mi2 + 1;
+        }
+        if found >= 0 {
+          used_pmi_dims = j_mark_used(&used_pmi_dims, found);
+          let measured_node = copy_node(&mut b, &mn, int_at(&pmi_dims_meas, found));
+          add_jcheck(&mut checks, check_id, "pass", "stage5e", "直径寸法公差（種類・値・許容差・付着円筒面）がAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
+        } else {
+          let pm = b_null(&mut b);
+          add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言直径寸法公差に一致するAP242 PMI項目（種類・値・許容差・付着面）が読み戻しに無い", pm, declared_node);
+        }
       } else {
         expected_pmi_dims = expected_pmi_dims + 1;
         sign_lower.push(0.0 - minus);
@@ -2249,6 +2966,114 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       phi = phi + 1;
     }
 
+    // 段径・段長さ公差（段5f。段径は偏差帯の中点を値、帯の半幅を
+    // 上下許容差として書く限界値等価形。worker.py の実測に基づく）
+    if is_shaft {
+      let mut digits = empty_strings();
+      digits.push("0"); digits.push("1"); digits.push("2"); digits.push("3");
+      digits.push("4"); digits.push("5"); digits.push("6"); digits.push("7");
+      digits.push("8"); digits.push("9");
+      let mut psi = 0;
+      while psi < step_ids.len() {
+        let sid = j_str_at(&step_ids, psi);
+        let nom = float_at(&step_nom, psi);
+        let upper = float_at(&step_upper, psi);
+        let lower = float_at(&step_lower, psi);
+        let mid = nom + (upper + lower) / 2.0;
+        let half = (upper - lower) / 2.0;
+        // 段径（直径寸法）
+        expected_pmi_dims = expected_pmi_dims + 1;
+        sign_lower.push(0.0 - half);
+        sign_upper.push(half);
+        let named_step = j_find_named(&mn, readback, cat("shaft:", sid.clone()));
+        let step_axes = arr_items(&mn, field_idx(&mn, named_step, "axes"));
+        let mut step_cx = 0.0;
+        let mut step_cy = 0.0;
+        if step_axes.len() == 1 {
+          let center = field_idx(&mn, int_at(&step_axes, 0), "center_mm");
+          step_cx = arr_num(&mn, center, 0);
+          step_cy = arr_num(&mn, center, 1);
+        }
+        let mut found_dia = -1;
+        let mut mdi = 0;
+        while mdi < pmi_dims_meas.len() && found_dia < 0 {
+          if !bool_at(&used_pmi_dims, mdi) {
+            let cand = int_at(&pmi_dims_meas, mdi);
+            let first_faces = arr_items(&mn, field_idx(&mn, cand, "first"));
+            let second_faces = arr_items(&mn, field_idx(&mn, cand, "second"));
+            if get_str(&mn, field_idx(&mn, cand, "type")) == "diameter"
+              && fabs(num_field(&mn, cand, "value_mm") - mid) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_plus_mm") - half) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_minus_mm") - half) <= j_pmi_eps()
+              && first_faces.len() == 1 && second_faces.len() == 0
+              && step_axes.len() == 1
+              && j_face_hole_match(&mn, int_at(&first_faces, 0), step_cx, step_cy, mid) {
+              found_dia = mdi;
+            }
+          }
+          mdi = mdi + 1;
+        }
+        let mut dia_measured = b_null(&mut b);
+        if found_dia >= 0 {
+          used_pmi_dims = j_mark_used(&used_pmi_dims, found_dia);
+          dia_measured = copy_node(&mut b, &mn, int_at(&pmi_dims_meas, found_dia));
+        }
+        let dia_declared = copy_node(&mut b, &sn, int_at(&step_items, psi));
+        if found_dia >= 0 {
+          add_jcheck(&mut checks, cat("pmi_step_diameter:", sid.clone()), "pass", "stage5e", "段径公差（偏差帯の中点±半幅の直径寸法・付着円筒面）がAP242 PMIに書かれ読み戻しで一致する（許容限界は基本寸法+下限偏差〜+上限偏差と等価）", dia_measured, dia_declared);
+        } else {
+          add_jcheck(&mut checks, cat("pmi_step_diameter:", sid.clone()), "fail", "stage5e", "宣言段径公差に一致するAP242 PMI項目（直径寸法・付着円筒面）が読み戻しに無い", dia_measured, dia_declared);
+        }
+        // 段長さ（線形距離寸法、段境界面の対）
+        expected_pmi_dims = expected_pmi_dims + 1;
+        sign_lower.push(0.0 - float_at(&step_len_minus, psi));
+        sign_upper.push(float_at(&step_len_plus, psi));
+        let mut face_first_name = "";
+        let mut face_second_name = "";
+        match digits.get(psi) {
+          Some(d) => { face_first_name = cat("shaft.face", d.clone()); }
+          None => {}
+        }
+        match digits.get(psi + 1) {
+          Some(d) => { face_second_name = cat("shaft.face", d.clone()); }
+          None => {}
+        }
+        let named_first = j_find_named(&mn, readback, face_first_name.clone());
+        let named_second = j_find_named(&mn, readback, face_second_name.clone());
+        let mut found_len = -1;
+        let mut mli = 0;
+        while mli < pmi_dims_meas.len() && found_len < 0 {
+          if !bool_at(&used_pmi_dims, mli) {
+            let cand = int_at(&pmi_dims_meas, mli);
+            let first_faces = arr_items(&mn, field_idx(&mn, cand, "first"));
+            let second_faces = arr_items(&mn, field_idx(&mn, cand, "second"));
+            if get_str(&mn, field_idx(&mn, cand, "type")) == "linear_distance"
+              && fabs(num_field(&mn, cand, "value_mm") - float_at(&step_len_nom, psi)) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_plus_mm") - float_at(&step_len_plus, psi)) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_minus_mm") - float_at(&step_len_minus, psi)) <= j_pmi_eps()
+              && first_faces.len() == 1 && second_faces.len() == 1
+              && j_face_plane_match(&mn, int_at(&first_faces, 0), named_first)
+              && j_face_plane_match(&mn, int_at(&second_faces, 0), named_second) {
+              found_len = mli;
+            }
+          }
+          mli = mli + 1;
+        }
+        let mut len_measured = b_null(&mut b);
+        if found_len >= 0 {
+          used_pmi_dims = j_mark_used(&used_pmi_dims, found_len);
+          len_measured = copy_node(&mut b, &mn, int_at(&pmi_dims_meas, found_len));
+        }
+        let len_declared = copy_node(&mut b, &sn, int_at(&step_items, psi));
+        if found_len >= 0 {
+          add_jcheck(&mut checks, cat("pmi_step_length:", sid.clone()), "pass", "stage5e", "段長さ公差（線形距離寸法・付着段境界面）がAP242 PMIに書かれ読み戻しで一致する", len_measured, len_declared);
+        } else {
+          add_jcheck(&mut checks, cat("pmi_step_length:", sid.clone()), "fail", "stage5e", "宣言段長さ公差に一致するAP242 PMI項目（線形距離寸法・付着面）が読み戻しに無い", len_measured, len_declared);
+        }
+        psi = psi + 1;
+      }
+    }
+
     // データム（宣言1件につき1項目。穴グループは全穴面を持つ
     // パターンデータムとして書かれ、付着面の集合で照合する）
     let datum_decl_items = arr_items(&sn, field_idx(&sn, sroot, "datums"));
@@ -2257,7 +3082,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       let decl = int_at(&datum_decl_items, pmi_datum_i);
       let datum_id = get_str(&sn, field_idx(&sn, decl, "id"));
       let feature = get_str(&sn, field_idx(&sn, decl, "feature"));
-      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids);
+      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids, &step_ids);
       expected_pmi_datums = expected_pmi_datums + 1;
       let mut matched_nodes = empty_ints();
       let mut found = -1;
@@ -2311,6 +3136,15 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
                 }
                 hi5 = hi5 + 1;
               }
+              if !face_match && target_faces.len() == 1 {
+                let named = j_find_named(&mn, readback, feature.clone());
+                let axis_items = arr_items(&mn, field_idx(&mn, named, "axes"));
+                if axis_items.len() == 1 {
+                  let axis = int_at(&axis_items, 0);
+                  let center = field_idx(&mn, axis, "center_mm");
+                  face_match = j_face_hole_match(&mn, int_at(&target_faces, 0), arr_num(&mn, center, 0), arr_num(&mn, center, 1), num_field(&mn, axis, "diameter_mm"));
+                }
+              }
             }
           }
           if face_match {
@@ -2347,7 +3181,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         expected_zone = "diameter";
       }
       let decl_refs = arr_items(&sn, field_idx(&sn, decl, "datums"));
-      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids);
+      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids, &step_ids);
       let mut matched_nodes = empty_ints();
       let mut all_matched = true;
       let mut instance_count = 0;
@@ -2376,6 +3210,17 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
             }
           }
           hi6 = hi6 + 1;
+        }
+        if target_cx.len() == 0 {
+          let named_axis = j_find_named(&mn, readback, feature.clone());
+          let axis_items = arr_items(&mn, field_idx(&mn, named_axis, "axes"));
+          if axis_items.len() == 1 {
+            let axis = int_at(&axis_items, 0);
+            let center = field_idx(&mn, axis, "center_mm");
+            target_cx.push(arr_num(&mn, center, 0));
+            target_cy.push(arr_num(&mn, center, 1));
+            target_dia.push(num_field(&mn, axis, "diameter_mm"));
+          }
         }
       }
       let named = j_find_named(&mn, readback, feature.clone());

@@ -138,7 +138,7 @@ def main():
                      "hole_edge_distance")
         judge_broken("dxf", lambda s: set_dim(s, "width", 70),
                      "dxf_flat_pattern")
-        judge_broken("part-type", lambda s: s.update(part_type="round_flange"),
+        judge_broken("part-type", lambda s: s.update(part_type="unknown_part"),
                      "part_type")
 
         # (c) 段1: part_type 未指定・未知型・工法不一致・必須id欠落・
