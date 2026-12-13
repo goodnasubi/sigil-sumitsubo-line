@@ -107,6 +107,42 @@ class Profiles(unittest.TestCase):
             del tol["theoretical_feature"]
             self.assert_declaration_rejected(spec, "theoretical_feature")
 
+    def test_attachment_target_must_be_plane_or_cylinder(self):
+        # 付着先は型の名前つき形状要素（平面か円筒面）に限る。どちらでもない名前
+        # （空・未知・他の型の要素・未宣言の穴や段）は段1と判定の両方が理由付きで弾く。
+        bad_features = ("unknown", "base.top", "shaft:step1", "hole:nosuch", "hole:", "flange.outer.x")
+        for index in (0, 1):
+            for feature in bad_features:
+                with self.subTest(index=index, feature=feature):
+                    spec = copy.deepcopy(self.spec)
+                    spec["geometric_tolerances"][index].update(
+                        feature=feature, theoretical_feature=feature)
+                    self.assert_declaration_rejected(spec, "名前つき形状要素に無い")
+                    tol_id = spec["geometric_tolerances"][index]["id"]
+                    _, checks = self.run_driver("fail", judged=self.spec_with_judge_feature(index, feature))
+                    check = checks["geometric_tolerance:" + tol_id]
+                    self.assertEqual(check["status"], "fail")
+                    self.assertIn("名前つき形状要素に無い", check["reason"])
+            with self.subTest(index=index, feature=""):
+                spec = copy.deepcopy(self.spec)
+                spec["geometric_tolerances"][index].update(feature="", theoretical_feature="")
+                self.assert_declaration_rejected(spec, "feature")
+
+    def spec_with_judge_feature(self, index, feature):
+        """生成側は正しい宣言のまま、判定側の宣言だけ付着先を壊した判定仕様を返す。"""
+        judged = copy.deepcopy(self.spec)
+        judged["geometric_tolerances"][index].update(feature=feature, theoretical_feature=feature)
+        return judged
+
+    def test_plane_and_cylinder_targets_are_both_accepted(self):
+        # 線の輪郭度を平面に、面の輪郭度を円筒面に付けても、付着先の種類としては受け付ける。
+        spec = copy.deepcopy(self.spec)
+        line, surface = spec["geometric_tolerances"]
+        line.update(feature="flange.top", theoretical_feature="flange.top")
+        surface.update(feature="flange.outer", theoretical_feature="flange.outer")
+        code, checks = self.run_checker(spec)
+        self.assertEqual(code, 0, checks["geometric_tolerances"])
+
     def test_judge_checks_theory(self):
         judged = copy.deepcopy(self.spec)
         for tol in judged["geometric_tolerances"]:

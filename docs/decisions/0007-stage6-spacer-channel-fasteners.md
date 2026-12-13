@@ -1,7 +1,7 @@
-# ADR 0007: 段6の小段分けと段6a〜6f（部品型・締結部品参照・隙間検査・AP242往復・幾何公差の種類拡張）
+# ADR 0007: 段6の小段分けと段6a〜6i（部品型・締結部品参照・隙間検査・AP242往復・幾何公差の種類拡張）
 
 - 日付: 2026-12-13
-- 状態: 草案。段6a（Issue #29）・6b（Issue #31）・6c（Issue #33）・6d（Issue #35）・6e（Issue #37）・6f（Issue #39）で実装。段6の後続小段は未決定。
+- 状態: 草案。段6a（Issue #29）・6b（Issue #31）・6c（Issue #33）・6d（Issue #35）・6e（Issue #37）・6f（Issue #39）・6g（Issue #41）・6h（Issue #43）・6i（Issue #45）で実装。段6の後続小段は未決定。
 - 背景: 段5で5部品型（l_bracket・flat_panel・round_flange・stepped_shaft ほか）と
   アセンブリ干渉検査、AP242 PMIが完了した。次の需要は、スペーサ・コの字チャンネルの
   追加と、ボルトなど標準締結部品を「生成せず参照する」宣言である。
@@ -130,6 +130,17 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
 種類・値・付着面・データム参照が一致した。数値は試験用。付着面とは別に参照名を
 伝える PMI は出力していない。`pmi` 省略時は従来の AP214 を使う。
 
+### 決定 11: Gate の試験列挙の完全化（段6i）
+
+段6h（PR #44）のレビューで、Gate が `test_stage6h.py` を実行しておらず、CI緑が段6hの証拠になっていない
+ことが分かった（P2）。次の対応を取る。(1) gate.yml に `test_stage6h.py` を追加する。(2) 再発防止に
+`check_gate_tests.py` を Gate の最初に実行し、`test_*.py` の実ファイルと gate.yml の列挙が一致しなければ
+（列挙漏れ・残骸・重複）失敗させる。照合の試験 `test_gate_enumeration.py` も Gate に列挙する（照合自身が
+自分の列挙漏れも検出する）。(3) 輪郭度の付着先が平面でも円筒面でもない名前（空・未知・他の型の要素・
+未宣言の穴や段）を指す宣言は、段1と判定の両方が「名前つき形状要素に無い」として不合格にすることを
+`test_stage6h.py` で確かめる。実装側に追加は不要だった（型の名前つき形状要素は平面か円筒面だけ）。
+判定／測定の境界と効果・権限の宣言は変えない。
+
 ## 既知の限界（未検証範囲）
 
 - 同じOCCT基盤の往復であり、他の読み手での解釈は未検証。製品名の符号化は独自規約。
@@ -154,4 +165,8 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
   他の読み手でのPMI解釈は未検証。
 - 段6h: 理論形状参照の独立したPMI往復は `pmi_theoretical_feature:<id>` で未検証とする。
   断面線の特定、輪郭の偏差測定、公差域の解釈は行わず、現物の適否は未検証。
+- 段6i: `check_gate_tests.py` は `test_*.py` の実ファイルと gate.yml の `python3 test_*.py` の
+  列挙の一致だけを見る（試験が実行されることの保証で、中身の十分さは保証しない）。gate.yml のコメント行は
+  実行とみなさない。他の workflow・手動実行の試験は対象外。
+
 - 後続小段は未決定。
