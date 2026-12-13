@@ -70,6 +70,16 @@ class InputError(Exception):
     pass
 
 
+def as_dict(value):
+    """JSON オブジェクトでなければ空の辞書として扱う（壊れた入力で例外にしない）。"""
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value):
+    """JSON 配列でなければ空のリストとして扱う（壊れた入力で例外にしない）。"""
+    return value if isinstance(value, list) else []
+
+
 def canonical_bytes(obj):
     """正規化 JSON（キー辞書順・空白なし・UTF-8）。ハッシュとマニフェスト本体に使う。"""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"),
@@ -169,15 +179,16 @@ def source_commit_of_tool():
 
 
 def declared_dir(spec, fmt):
-    for w in spec.get("effects", {}).get("writes", []) or []:
-        if w.get("format") == fmt:
-            return w.get("dir")
+    for w in as_list(as_dict(as_dict(spec).get("effects")).get("writes")):
+        if as_dict(w).get("format") == fmt:
+            d = as_dict(w).get("dir")
+            return d if isinstance(d, str) else None
     return None
 
 
 def artifact_path(spec, fmt, name, artifacts_dir):
     """生成物の場所。--artifacts-dir があればそこ、なければ宣言フォルダ（作業ディレクトリ相対）。"""
-    if Path(name).name != name or name in ("", ".", ".."):
+    if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
         raise InputError(f"生成物の名前が不正: {name!r}")
     if artifacts_dir is not None:
         return Path(artifacts_dir) / name
@@ -188,10 +199,12 @@ def artifact_path(spec, fmt, name, artifacts_dir):
 
 
 def result_summary(result):
+    result = as_dict(result)
     keys = ("stage1", "stage2", "stage3", "overall", "conformance")
     out = {k: result.get(k) for k in keys}
-    out["checks"] = [{"id": c.get("id"), "scope": c.get("scope"), "status": c.get("status")}
-                     for c in result.get("checks", []) or []]
+    out["checks"] = [{"id": as_dict(c).get("id"), "scope": as_dict(c).get("scope"),
+                      "status": as_dict(c).get("status")}
+                     for c in as_list(result.get("checks"))]
     return out
 
 
@@ -284,9 +297,9 @@ def utc_now():
 
 def cmd_sign(args):
     manifest = read_json(args.manifest, "マニフェスト")
-    if manifest.get("schema") != MANIFEST_SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA:
         raise InputError(f"マニフェストの schema が {MANIFEST_SCHEMA} でない")
-    part = manifest.get("part", {})
+    part = as_dict(manifest.get("part"))
     argv = [forge_binary(args.forge_attest), "sign",
             "--key", args.key, "--trust-bundle", args.trust_bundle,
             "--revocations", args.revocations, "--artifact", args.manifest,
@@ -340,23 +353,24 @@ def verify_signature(args):
             report = json.loads(proc.stdout)
         except ValueError:
             report = None
+    report = as_dict(report) or None
     if proc.returncode == 0 and report is not None and report.get("action") == "pass" \
-            and report.get("result", {}).get("name") == "Verified":
+            and as_dict(report.get("result")).get("name") == "Verified":
         c = check("signature", "pass", "forge-attest がマニフェストの署名を検証した（Verified）")
     elif proc.returncode == 0 and report is not None:
         # warn モードで通した（pass_warn）場合も「署名検証済み」とは言わない。
-        name = report.get("result", {}).get("name")
+        name = as_dict(report.get("result")).get("name")
         c = check("signature", "fail",
                   f"forge-attest は通したが Verified ではない（{name}、{report.get('action')}）")
     elif proc.returncode == 1:
-        name = (report or {}).get("result", {}).get("name")
+        name = as_dict((report or {}).get("result")).get("name")
         c = check("signature", "fail", f"forge-attest が署名検証を不合格にした（{name}）")
     else:
         c = check("signature", "unverified",
                   "forge-attest が検証を実行できなかった: " + proc.stderr.strip())
     signature = {
         "status": c["status"],
-        "result": (report or {}).get("result", {}).get("name"),
+        "result": as_dict((report or {}).get("result")).get("name"),
         "action": (report or {}).get("action"),
         "key_id": (report or {}).get("key_id"),
         "verified_at": (report or {}).get("verified_at"),
@@ -366,9 +380,57 @@ def verify_signature(args):
     return c, signature
 
 
+def structure_problems(manifest, spec, result):
+    """verify の入力（マニフェスト・仕様・検査結果）の構造の壊れを列挙する。
+
+    壊れた入力（例: schema は正しいが "spec": null）で例外を出して結果 JSON を
+    出さずに終わると、表示側（Atelier）が検証状態を取れない。構造の壊れは
+    fail チェックとして通常の結果出力に流す（Codex レビュー指摘）。
+    """
+    problems = []
+    if not isinstance(manifest, dict):
+        problems.append("マニフェストが JSON オブジェクトでない")
+        manifest = {}
+    if manifest.get("schema") != MANIFEST_SCHEMA:
+        problems.append(f"マニフェストの schema が {MANIFEST_SCHEMA} でない")
+    for field in ("part", "spec", "result"):
+        if not isinstance(manifest.get(field), dict):
+            problems.append(f"マニフェストの {field} が JSON オブジェクトでない")
+    artifacts = manifest.get("artifacts")
+    if not isinstance(artifacts, list):
+        problems.append("マニフェストの artifacts が JSON 配列でない")
+    else:
+        for i, a in enumerate(artifacts):
+            if not isinstance(a, dict):
+                problems.append(f"マニフェストの artifacts[{i}] が JSON オブジェクトでない")
+                continue
+            for field in ("format", "name", "sha256"):
+                if not isinstance(a.get(field), str):
+                    problems.append(f"マニフェストの artifacts[{i}].{field} が文字列でない")
+            if not isinstance(a.get("bytes"), int) or isinstance(a.get("bytes"), bool):
+                problems.append(f"マニフェストの artifacts[{i}].bytes が整数でない")
+    if not isinstance(spec, dict):
+        problems.append("仕様 JSON が JSON オブジェクトでない")
+    if not isinstance(result, dict):
+        problems.append("検査結果 JSON が JSON オブジェクトでない")
+    else:
+        files = result.get("files")
+        if files is not None and not isinstance(files, list):
+            problems.append("検査結果の files が JSON 配列でない")
+        elif isinstance(files, list):
+            for i, f in enumerate(files):
+                if not isinstance(f, dict):
+                    problems.append(f"検査結果の files[{i}] が JSON オブジェクトでない")
+                elif not isinstance(f.get("path"), str):
+                    problems.append(f"検査結果の files[{i}].path が文字列でない")
+    return problems
+
+
 def verify_contents(manifest, spec, result, artifacts_dir):
+    manifest = as_dict(manifest)
+    result = as_dict(result)
     checks = []
-    m_spec = manifest.get("spec", {})
+    m_spec = as_dict(manifest.get("spec"))
     actual = sha256_hex(canonical_bytes(spec))
     ok = actual == m_spec.get("sha256") and canonical_bytes(m_spec.get("content")) == canonical_bytes(spec)
     checks.append(check("spec", "pass" if ok else "fail",
@@ -376,7 +438,7 @@ def verify_contents(manifest, spec, result, artifacts_dir):
                         else "仕様がマニフェストの記載と一致しない",
                         m_spec.get("sha256"), actual))
 
-    m_result = manifest.get("result", {})
+    m_result = as_dict(manifest.get("result"))
     actual = sha256_hex(canonical_bytes(result))
     summary_ok = all(m_result.get(k) == v for k, v in result_summary(result).items())
     ok = actual == m_result.get("sha256") and summary_ok
@@ -390,9 +452,19 @@ def verify_contents(manifest, spec, result, artifacts_dir):
                         "検査結果の spec が仕様と一致する" if ok
                         else "検査結果の spec が仕様と一致しない"))
 
-    recorded = {(f.get("format"), Path(f.get("path", "")).name)
-                for f in result.get("files", []) or []}
-    listed = {(a.get("format"), a.get("name")) for a in manifest.get("artifacts", []) or []}
+    # 文字列でない format/name（配列・オブジェクト等）は集合に入れられない
+    # （unhashable で TypeError）ため None に寄せる。構造の壊れ自体は
+    # manifest_structure チェックで報告済み。
+    def str_or_none(value):
+        return value if isinstance(value, str) else None
+
+    recorded = {(str_or_none(as_dict(f).get("format")),
+                 Path(as_dict(f).get("path")).name
+                 if isinstance(as_dict(f).get("path"), str) else None)
+                for f in as_list(result.get("files"))}
+    listed = {(str_or_none(as_dict(a).get("format")),
+               str_or_none(as_dict(a).get("name")))
+              for a in as_list(manifest.get("artifacts"))}
     ok = recorded == listed
     checks.append(check("artifact_list", "pass" if ok else "fail",
                         "生成物の一覧が検査結果とマニフェストで一致する" if ok
@@ -400,10 +472,11 @@ def verify_contents(manifest, spec, result, artifacts_dir):
                         sorted(f"{a}:{b}" for a, b in listed),
                         sorted(f"{a}:{b}" for a, b in recorded)))
 
-    for a in manifest.get("artifacts", []) or []:
+    for a in as_list(manifest.get("artifacts")):
+        a = as_dict(a)
         cid = f"artifact:{a.get('format')}:{a.get('name')}"
         try:
-            path = artifact_path(spec, a.get("format"), a.get("name", ""), artifacts_dir)
+            path = artifact_path(spec, a.get("format"), a.get("name"), artifacts_dir)
         except InputError as e:
             checks.append(check(cid, "fail", str(e), a.get("sha256"), None))
             continue
@@ -424,15 +497,20 @@ def cmd_verify(args):
     manifest = read_json(args.manifest, "マニフェスト")
     spec = read_json(args.spec, "仕様 JSON")
     result = read_json(args.result, "検査結果 JSON")
-    if manifest.get("schema") != MANIFEST_SCHEMA:
-        raise InputError(f"マニフェストの schema が {MANIFEST_SCHEMA} でない")
+    # 構造が壊れた入力でも例外で終わらず、fail チェックの結果 JSON を出す。
+    # 署名の検証はファイルそのものに対して行うので、構造の壊れと独立に進める。
+    problems = structure_problems(manifest, spec, result)
     sig_check, signature = verify_signature(args)
-    checks = [sig_check] + verify_contents(manifest, spec, result, args.artifacts_dir)
+    checks = [sig_check]
+    if problems:
+        checks.append(check("manifest_structure", "fail",
+                            "入力の構造が壊れている: " + "；".join(problems)))
+    checks += verify_contents(manifest, spec, result, args.artifacts_dir)
     statuses = {c["status"] for c in checks}
     verdict = "fail" if "fail" in statuses else "unverified" if "unverified" in statuses else "pass"
     out = {
         "schema": VERIFY_SCHEMA,
-        "part": manifest.get("part"),
+        "part": as_dict(manifest).get("part"),
         "manifest_sha256": sha256_file(args.manifest)[0],
         # 照合に使った入力ファイルそのもの（生のバイト列）の SHA-256。表示側（Atelier）は
         # 正規化 JSON を再現せずに、検証後に入力が差し替えられていないかをこれで確かめる。
