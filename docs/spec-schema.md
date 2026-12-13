@@ -282,8 +282,8 @@ part mounting_bracket {
 - `round_flange`: `bore` は中心に1つで、径が `bore_diameter` 寸法と
   一致必須です。`bolt_holes` は `bolt_circle_diameter_mm`
   （`{nominal, tol_plus, tol_minus}`、PCD）の宣言が必須で、3つ以上の
-  中心がフランジ中心からPCD/2の距離にあり、等間隔（重心が中心に一致し
-  最近傍弦長がそろう）でなければ段1で弾きます。PCD最大値＋穴径最大値が
+  中心がフランジ中心からPCD/2の距離にあり、等間隔（重心が中心に一致し、
+  最近傍弦長と角度間隔がそろう）でなければ段1で弾きます。PCD最大値＋穴径最大値が
   外径を超える場合と、中央穴と重なる場合も弾きます。判定器は測定中心の
   PCD・重心・弦長を `bolt_circle`（`scope=stage2`、必須）で照合します。
   穴グループの追加キー `fit`（例 `"H7"`）を宣言した場合は、径公差が

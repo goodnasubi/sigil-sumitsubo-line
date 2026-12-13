@@ -1575,6 +1575,61 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           bolt_problem = "測定した円周穴の最近傍弦長がそろっていない（円周等間隔でない）";
         }
       }
+      // 角度間隔: 重心と最近傍弦長だけでは 60°/120° の交互配置を
+      // 通してしまうため、各穴から反時計回りの最近傍までの角度の
+      // 余弦（単位ベクトルの内積）が全穴でそろうかを見る。
+      if bolt_count >= 3 && bolt_problem == "" {
+        let mut min_gap_dot = 0.0;
+        let mut max_gap_dot = 0.0;
+        let mut has_gap = false;
+        let mut gi2 = 0;
+        while gi2 < bolt_count {
+          let m1 = int_at(&matched, bolt_start + gi2);
+          if m1 >= 0 {
+            let x1 = float_at(&mx, m1) - fc;
+            let y1 = float_at(&my, m1) - fc;
+            let r1 = j_sqrt(x1 * x1 + y1 * y1);
+            let mut best_dot = 0.0;
+            let mut has_best = false;
+            let mut gj = 0;
+            while gj < bolt_count {
+              if gj != gi2 {
+                let m2 = int_at(&matched, bolt_start + gj);
+                if m2 >= 0 {
+                  let x2 = float_at(&mx, m2) - fc;
+                  let y2 = float_at(&my, m2) - fc;
+                  let r2 = j_sqrt(x2 * x2 + y2 * y2);
+                  let cross = x1 * y2 - y1 * x2;
+                  if cross > 0.000001 && r1 > 0.0 && r2 > 0.0 {
+                    let dot_v = (x1 * x2 + y1 * y2) / (r1 * r2);
+                    if !has_best || dot_v > best_dot {
+                      best_dot = dot_v;
+                      has_best = true;
+                    }
+                  }
+                }
+              }
+              gj = gj + 1;
+            }
+            if !has_best {
+              bolt_problem = "測定した円周穴の角度間隔が180度以上ある（円周等間隔でない）";
+            } else {
+              if !has_gap || best_dot < min_gap_dot {
+                min_gap_dot = best_dot;
+              }
+              if !has_gap || best_dot > max_gap_dot {
+                max_gap_dot = best_dot;
+              }
+              has_gap = true;
+            }
+          }
+          gi2 = gi2 + 1;
+        }
+        if bolt_problem == "" && has_gap && pcd_nom > 0.0
+          && max_gap_dot - min_gap_dot > 4.0 * bolt_postol / (pcd_nom / 2.0) + 0.000001 {
+          bolt_problem = "測定した円周穴の角度間隔がそろっていない（円周等間隔でない）";
+        }
+      }
     }
     if bolt_problem == "" {
       add_jcheck(&mut checks, "bolt_circle", "pass", "stage2", "測定した円周穴中心がPCD宣言公差内の円周上に等間隔に並ぶ", bolt_measured, bolt_declared);
@@ -1761,6 +1816,13 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if arr_num(&mn, rb_max, 1) - cy < edge {
         edge = arr_num(&mn, rb_max, 1) - cy;
       }
+      if is_flange {
+        // 円形外形では外形箱の端ではなく円周境界までの距離で測る
+        let outer_dim = find_dim(&sn, sroot, "outer_diameter");
+        let fc = outer_dim.nominal / 2.0;
+        let dist = j_sqrt((cx - fc) * (cx - fc) + (cy - fc) * (cy - fc));
+        edge = outer_dim.nominal / 2.0 - dist;
+      }
       if !has_min_edge || edge < min_edge {
         min_edge = edge;
         has_min_edge = true;
@@ -1772,7 +1834,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     }
     edge_measured = b_num(&mut b, min_edge);
     if edge_ok {
-      add_jcheck(&mut checks, "hole_edge_distance", "pass", "stage3", "読み戻した穴中心から外形端までの最小端距離が宣言下限以上である", edge_measured, edge_declared);
+      add_jcheck(&mut checks, "hole_edge_distance", "pass", "stage3", "読み戻した穴中心から外形端（フランジは円周境界）までの最小端距離が宣言下限以上である", edge_measured, edge_declared);
     } else {
       add_jcheck(&mut checks, "hole_edge_distance", "fail", "stage3", "穴の端距離が宣言下限未満、または対応する測定穴が無い", edge_measured, edge_declared);
     }

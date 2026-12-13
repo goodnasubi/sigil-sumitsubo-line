@@ -2897,6 +2897,26 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
               hole_problems.push(cat3("holes ", gid.clone(), cat(" の径公差が ISO 286 記号 ", cat(fit.clone(), " から計算した偏差帯と一致しない"))));
             }
           }
+          // 円周境界への端距離（外形箱の端ではなく円形外形で測る）
+          let edge_min = get_num(&nodes, field_idx(&nodes, item, "edge_distance_min_mm"));
+          let mut eci = 0;
+          while eci < centers.len() {
+            let center = int_at(&centers, eci);
+            let pair = arr_items(&nodes, center);
+            if pair.len() == 2 {
+              let x = get_num(&nodes, int_at(&pair, 0));
+              let y = get_num(&nodes, int_at(&pair, 1));
+              let dist = fsqrt((x - fc) * (x - fc) + (y - fc) * (y - fc));
+              let radial_edge = outer_nominal / 2.0 - dist;
+              if radial_edge - position_tol < edge_min - 0.000001 {
+                hole_problems.push(cat3("holes ", gid.clone(), " の円周境界への端距離（位置公差を引いた最悪値）が edge_distance_min_mm 未満"));
+              }
+              if diameter.present && radial_edge < (diameter.nominal + diameter.plus) / 2.0 + position_tol - 0.000001 {
+                hole_problems.push(cat3("holes ", gid.clone(), " がフランジ外形からはみ出す（最大半径＋位置公差が円周境界への距離を超える）"));
+              }
+            }
+            eci = eci + 1;
+          }
           if gid == "bore" {
             if centers.len() != 1 {
               hole_problems.push("holes bore の中心は1つでなければならない");
@@ -2996,6 +3016,53 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
                 }
                 if max_chord - min_chord > position_tol * 2.0 + 0.000001 {
                   hole_problems.push("holes bolt_holes の最近傍弦長がそろっていない（円周等間隔でない）");
+                }
+                // 角度間隔: 重心と最近傍弦長だけでは 60°/120° の交互配置を
+                // 通してしまうため、各穴から反時計回りの最近傍までの
+                // 角度の余弦（単位ベクトルの内積）が全穴でそろうかを見る。
+                let mut min_gap_dot = 0.0;
+                let mut max_gap_dot = 0.0;
+                let mut has_gap = false;
+                let mut gi2 = 0;
+                while gi2 < xs.len() {
+                  let x1 = float_at(&xs, gi2) - fc;
+                  let y1 = float_at(&ys, gi2) - fc;
+                  let r1 = fsqrt(x1 * x1 + y1 * y1);
+                  let mut best_dot = 0.0;
+                  let mut has_best = false;
+                  let mut gj = 0;
+                  while gj < xs.len() {
+                    if gj != gi2 {
+                      let x2 = float_at(&xs, gj) - fc;
+                      let y2 = float_at(&ys, gj) - fc;
+                      let r2 = fsqrt(x2 * x2 + y2 * y2);
+                      let cross = x1 * y2 - y1 * x2;
+                      if cross > 0.000001 && r1 > 0.0 && r2 > 0.0 {
+                        let dot_v = (x1 * x2 + y1 * y2) / (r1 * r2);
+                        if !has_best || dot_v > best_dot {
+                          best_dot = dot_v;
+                          has_best = true;
+                        }
+                      }
+                    }
+                    gj = gj + 1;
+                  }
+                  if !has_best {
+                    hole_problems.push("holes bolt_holes の角度間隔が180度以上ある（円周等間隔でない）");
+                  } else {
+                    if !has_gap || best_dot < min_gap_dot {
+                      min_gap_dot = best_dot;
+                    }
+                    if !has_gap || best_dot > max_gap_dot {
+                      max_gap_dot = best_dot;
+                    }
+                    has_gap = true;
+                  }
+                  gi2 = gi2 + 1;
+                }
+                if has_gap && pcd.nominal > 0.0
+                  && max_gap_dot - min_gap_dot > 4.0 * position_tol / (pcd.nominal / 2.0) + 0.000001 {
+                  hole_problems.push("holes bolt_holes の角度間隔がそろっていない（円周等間隔でない）");
                 }
               }
             }

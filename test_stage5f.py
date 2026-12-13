@@ -245,6 +245,19 @@ def main():
             spec["holes"][1]["centers_mm"][0] = [70, 40]
         checker_case("bolt-uneven", flange, bolt_uneven, "holes", "等間隔")
 
+        def bolt_alternating_angles(spec):
+            # 0°/60°/180°/240°: 重心と最近傍弦長はそろうが角度間隔が交互
+            spec["holes"][1]["centers_mm"] = [
+                [70, 40], [55, 65.980762], [10, 40], [25, 14.019238]]
+        checker_case("bolt-alternating-angles", flange,
+                     bolt_alternating_angles, "holes", "角度間隔")
+
+        def bolt_edge_distance(spec):
+            # 円周境界までの実距離は10mm（外形箱の端では約18.8mm）
+            spec["holes"][1]["edge_distance_min_mm"] = 15
+        checker_case("bolt-edge-distance", flange, bolt_edge_distance,
+                     "holes", "円周境界")
+
         def step_length_sum(spec):
             spec["steps"][0]["length_mm"]["nominal"] = 26
         checker_case("step-length-sum", shaft, step_length_sum,
@@ -337,6 +350,26 @@ def main():
               and cs.get("geometric_tolerance:bolt_hole_position", {})
               .get("status") == "fail",
               f"code={code} {cs.get('geometric_tolerance:bolt_hole_position')}")
+
+        def bolt_alternating_shift(spec):
+            spec["holes"][1]["centers_mm"] = [
+                [70, 40], [55, 65.980762], [10, 40], [25, 14.019238]]
+        code, out = judge_swap("e-bolt-angles", flange,
+                               bolt_alternating_shift)
+        cs = checks_by_id(out)
+        check("e-bolt-angles: 角度間隔の交互配置は bolt_circle fail・overall fail",
+              code == 1 and out.get("overall") == "fail"
+              and cs.get("bolt_circle", {}).get("status") == "fail",
+              f"code={code} {cs.get('bolt_circle')}")
+
+        def bolt_edge_shift(spec):
+            spec["holes"][1]["edge_distance_min_mm"] = 15
+        code, out = judge_swap("e-bolt-edge", flange, bolt_edge_shift)
+        cs = checks_by_id(out)
+        check("e-bolt-edge: 円周境界への端距離不足は hole_edge_distance fail・overall fail",
+              code == 1 and out.get("overall") == "fail"
+              and cs.get("hole_edge_distance", {}).get("status") == "fail",
+              f"code={code} {cs.get('hole_edge_distance')}")
 
         def coaxiality_datum_shift(spec):
             spec["datums"][0]["feature"] = "shaft.face0"
