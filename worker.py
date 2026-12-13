@@ -167,11 +167,12 @@ def fail(message):
 
 def validate_params(p):
     part_type = p.get("part_type", "l_bracket")
-    if part_type not in ("l_bracket", "flat_panel",
-                         "round_flange", "stepped_shaft"):
+    if part_type not in ("l_bracket", "flat_panel", "u_channel",
+                         "round_flange", "stepped_shaft", "spacer"):
         raise ValueError(f"params.part_type が未知の部品型: {part_type!r}")
     keys = ("length_mm", "width_mm", "thickness_mm")
-    if part_type in ("l_bracket", "round_flange", "stepped_shaft"):
+    if part_type in ("l_bracket", "u_channel", "round_flange",
+                     "stepped_shaft", "spacer"):
         keys = keys + ("height_mm",)
     for k in keys:
         v = p.get(k)
@@ -182,8 +183,13 @@ def validate_params(p):
             raise ValueError("height_mm は thickness_mm より大きい必要がある")
         if p["thickness_mm"] >= p["width_mm"]:
             raise ValueError("thickness_mm は width_mm 未満が必要")
-    if part_type == "round_flange" and p["length_mm"] != p["width_mm"]:
-        raise ValueError("round_flange の length_mm / width_mm は外径で一致が必要")
+    if part_type == "u_channel":
+        if p["height_mm"] <= p["thickness_mm"]:
+            raise ValueError("height_mm は thickness_mm より大きい必要がある")
+        if 2 * p["thickness_mm"] >= p["width_mm"]:
+            raise ValueError("2 * thickness_mm は width_mm（底幅）未満が必要")
+    if part_type in ("round_flange", "spacer") and p["length_mm"] != p["width_mm"]:
+        raise ValueError(f"{part_type} の length_mm / width_mm は外径で一致が必要")
     steps = p.get("steps", []) or []
     if part_type == "stepped_shaft":
         if not isinstance(steps, list) or len(steps) < 2:
@@ -218,7 +224,7 @@ def validate_params(p):
             if len(c) != 2:
                 raise ValueError(f"穴中心は [x, y] が必要: {c!r}")
             x, y = c
-            if part_type == "round_flange":
+            if part_type in ("round_flange", "spacer"):
                 cx = cy = p["length_mm"] / 2.0
                 if math.hypot(x - cx, y - cy) + r > p["length_mm"] / 2.0 + 1e-9:
                     raise ValueError(
@@ -228,10 +234,14 @@ def validate_params(p):
                 raise ValueError(f"穴が底板からはみ出す: center={c!r} diameter={d!r}")
             if part_type == "l_bracket" and y + r > p["width_mm"] - p["thickness_mm"]:
                 raise ValueError(f"穴が壁と重なる: center={c!r} diameter={d!r}")
+            if part_type == "u_channel" and (
+                    y - r < p["thickness_mm"]
+                    or y + r > p["width_mm"] - p["thickness_mm"]):
+                raise ValueError(f"穴が壁と重なる: center={c!r} diameter={d!r}")
     bend_r = p.get("bend_radius_mm", 0)
     if not isinstance(bend_r, (int, float)) or isinstance(bend_r, bool) or bend_r < 0:
         raise ValueError(f"params.bend_radius_mm は非負の数値が必要: {bend_r!r}")
-    if part_type != "l_bracket" and bend_r > 0:
+    if part_type not in ("l_bracket", "u_channel") and bend_r > 0:
         raise ValueError(f"part_type {part_type}（曲げなし）に bend_radius_mm は指定できない")
     k_factor = p.get("k_factor", 0.5)
     if k_factor is not None and (not isinstance(k_factor, (int, float))
@@ -260,6 +270,22 @@ def validate_keepout_box(box):
 
 def bend_note(p):
     """曲げ R を付けられない理由。付けられる場合は None。"""
+    if p.get("part_type", "l_bracket") == "u_channel":
+        r = p.get("bend_radius_mm", 0) or 0
+        if r <= 0:
+            return None
+        width, height, t = p["width_mm"], p["height_mm"], p["thickness_mm"]
+        if r > (width - 2 * t) / 2.0 or r > height - t:
+            return (f"曲げ半径 {r}mm が脚長（底面の内幅の半分 "
+                    f"{(width - 2 * t) / 2.0}mm、壁の高さ側 {height - t}mm）に"
+                    "収まらないため曲げRを付けていない")
+        for h in p.get("holes", []):
+            hr = h["diameter_mm"] / 2.0
+            for x, y in h.get("centers_mm", []):
+                if y - hr < t + r or y + hr > width - t - r:
+                    return (f"穴中心 ({x}, {y}) が曲げ接線域と重なるため"
+                            "曲げRを付けていない")
+        return None
     if p.get("part_type", "l_bracket") != "l_bracket":
         return None
     r = p.get("bend_radius_mm", 0) or 0
@@ -284,9 +310,11 @@ def build(p):
     length, width = p["length_mm"], p["width_mm"]
     t = p["thickness_mm"]
     part_type = p.get("part_type", "l_bracket")
-    if part_type == "round_flange":
-        part = Pos(length / 2, width / 2, t / 2) * Cylinder(
-            radius=length / 2, height=t)
+    if part_type in ("round_flange", "spacer"):
+        # spacer（段6a）は height_mm（=長さ）の円柱。内径は holes の bore。
+        h_cyl = p["height_mm"] if part_type == "spacer" else t
+        part = Pos(length / 2, width / 2, h_cyl / 2) * Cylinder(
+            radius=length / 2, height=h_cyl)
     elif part_type == "stepped_shaft":
         part = None
         for st in p["steps"]:
@@ -297,6 +325,15 @@ def build(p):
             part = seg if part is None else part + seg
     elif part_type == "flat_panel":
         part = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
+    elif part_type == "u_channel":
+        # 底板 [0,length]x[0,width]x[0,t] と、y の両端に立つ2枚の壁
+        # （y=[0,t] と y=[width-t,width]、z=[t,height]）。
+        height = p["height_mm"]
+        wall_h = height - t
+        base = Pos(length / 2, width / 2, t / 2) * Box(length, width, t)
+        wall_a = Pos(length / 2, t / 2, t + wall_h / 2) * Box(length, t, wall_h)
+        wall_b = Pos(length / 2, width - t / 2, t + wall_h / 2) * Box(length, t, wall_h)
+        part = base + wall_a + wall_b
     else:
         height = p["height_mm"]
         wall_h = height - t
@@ -304,7 +341,17 @@ def build(p):
         wall = Pos(length / 2, width - t / 2, t + wall_h / 2) * Box(length, t, wall_h)
         part = base + wall
     r = p.get("bend_radius_mm", 0) or 0
-    if r > 0 and bend_note(p) is None:
+    if r > 0 and part_type == "u_channel" and bend_note(p) is None:
+        # 内側角の2辺（y=t と y=width-t、z=t、x方向の長辺）にフィレット。
+        inner = [e for e in part.edges()
+                 if (abs(e.center().Y - t) < 1e-6
+                     or abs(e.center().Y - (width - t)) < 1e-6)
+                 and abs(e.center().Z - t) < 1e-6
+                 and e.length > length - 1.0]
+        if len(inner) != 2:
+            raise ValueError(f"曲げ内側角の辺が特定できない: {len(inner)}件")
+        part = fillet(inner, radius=r)
+    elif r > 0 and bend_note(p) is None:
         # 内側角の辺（y=width-t、z=t、x方向の長辺）にフィレットを付ける。
         inner = [e for e in part.edges()
                  if abs(e.center().Y - (width - t)) < 1e-6
@@ -390,6 +437,25 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=Non
     z_vals, y_vals = offsets["z"], offsets["y"]
     thickness = round(z_vals[1] - z_vals[0], 6) if len(z_vals) >= 2 else None
     wall_thickness = round(y_vals[-1] - y_vals[-2], 6) if len(y_vals) >= 2 else None
+    # u_channel（段6a）は両側の壁（y=0 側と y=width 側）の厚さを別々に測る。
+    wall_a_thickness = None
+    if part_type == "u_channel" and len(y_vals) >= 4:
+        wall_a_thickness = round(y_vals[1] - y_vals[0], 6)
+    # u_channel は壁ごとの高さ（底板下面から壁上端面まで）も別々に測る。
+    # 底板上面（最小 z の次）より上にある上向き平面を壁上端とし、y 中央で a/b に分ける。
+    wall_a_height = None
+    wall_b_height = None
+    if part_type == "u_channel" and len(z_vals) >= 2 and len(y_vals) >= 2:
+        y_mid = (y_vals[0] + y_vals[-1]) / 2.0
+        tops_a, tops_b = [], []
+        for f in plane_faces:
+            if f["normal"][2] > 0.999999 and f["point_mm"][2] > z_vals[1] + 1e-6:
+                (tops_a if f["point_mm"][1] < y_mid else tops_b).append(
+                    f["point_mm"][2])
+        if tops_a:
+            wall_a_height = round(max(tops_a) - z_vals[0], 6)
+        if tops_b:
+            wall_b_height = round(max(tops_b) - z_vals[0], 6)
 
     # 穴: 軸が z 方向の円筒面だけを、同一軸（z=0 平面への射影中心）・
     # 同一半径で束ねる。軸が x 方向の円筒面は曲げ R として分ける。
@@ -452,6 +518,10 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=Non
         "is_valid": bool(is_valid),
         "thickness_mm": thickness,
         "wall_thickness_mm": wall_thickness,
+        "wall_a_thickness_mm": wall_a_thickness,
+        "wall_a_height_mm": wall_a_height,
+        "wall_b_height_mm": wall_b_height,
+        "bend_count": len(bend_radii),
         "plane_offsets_mm": offsets,
         "cylindrical_faces": cylinders,
         "holes": sorted(holes.values(), key=lambda h: (h["center_mm"][0], h["center_mm"][1])),
@@ -462,7 +532,7 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None, steps=Non
 
 
 
-def _pick_plane(plane_faces, axis, sign, pick):
+def _pick_plane(plane_faces, axis, sign, pick, side=None):
     """法線が axis 方向（sign 付き）の平面から、座標の最小／最大の面を選ぶ。
 
     同一平面に複数の面がある場合は面積の大きい方を代表にする。
@@ -470,6 +540,14 @@ def _pick_plane(plane_faces, axis, sign, pick):
     """
     cands = [f for f in plane_faces
              if abs(f["normal"][axis] - sign) < 1e-6]
+    if side is not None and cands:
+        # 同じ高さの面が2枚ある型（u_channel の壁上端など）を、軸 side[0]
+        # の中央より小さい側（lo）／大きい側（hi）で分ける。
+        side_axis, which = side
+        coords_all = [f["point_mm"][side_axis] for f in plane_faces]
+        mid = (min(coords_all) + max(coords_all)) / 2.0
+        cands = [f for f in cands
+                 if (f["point_mm"][side_axis] < mid) == (which == "lo")]
     if not cands:
         return None
     coords = sorted({round(f["point_mm"][axis], 6) for f in cands})
@@ -499,6 +577,22 @@ _PLANE_FEATURES = {
         ("flange.bottom", 2, -1, "min"),
         ("flange.top", 2, 1, "max"),
     ],
+    "spacer": [
+        ("spacer.bottom", 2, -1, "min"),
+        ("spacer.top", 2, 1, "max"),
+    ],
+    "u_channel": [
+        ("base.bottom", 2, -1, "min"),
+        ("base.top", 2, 1, "min"),
+        ("wall_a.outer", 1, -1, "min"),
+        ("wall_a.inner", 1, 1, "min"),
+        ("wall_a.top", 2, 1, "max", (1, "lo")),
+        ("wall_b.outer", 1, 1, "max"),
+        ("wall_b.inner", 1, -1, "max"),
+        ("wall_b.top", 2, 1, "max", (1, "hi")),
+        ("end.x0", 0, -1, "min"),
+        ("end.x1", 0, 1, "max"),
+    ],
     "flat_panel": [
         ("panel.bottom", 2, -1, "min"),
         ("panel.top", 2, 1, "max"),
@@ -518,8 +612,10 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups,
     一致する測定穴軸を束ねる。特定できない要素は返さない。
     """
     features = []
-    for name, axis, sign, pick in _PLANE_FEATURES.get(part_type, []):
-        face = _pick_plane(plane_faces, axis, sign, pick)
+    for spec in _PLANE_FEATURES.get(part_type, []):
+        name, axis, sign, pick = spec[:4]
+        face = _pick_plane(plane_faces, axis, sign, pick,
+                           spec[4] if len(spec) > 4 else None)
         if face is None:
             continue
         # base.top と wall.top が同じ面を指す場合（壁が無い等）は
@@ -568,10 +664,11 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups,
 
     outer_cyls = [c for c in cylinders
                   if c.get("outer") and abs(c["axis_direction"][2]) > 0.999999]
-    if part_type == "round_flange" and outer_cyls:
+    if part_type in ("round_flange", "spacer") and outer_cyls:
         # 外周は最大径の外向き円筒。
         features.append(axis_feature(
-            "flange.outer", max(outer_cyls, key=lambda c: c["radius_mm"])))
+            "flange.outer" if part_type == "round_flange" else "spacer.outer",
+            max(outer_cyls, key=lambda c: c["radius_mm"])))
     if part_type == "stepped_shaft" and steps:
         # 段円筒を先に特定し、段境界面は公称境界ではなく実測した
         # 段の z 範囲の境界で探す（段長さが宣言公差内でずれた
@@ -680,6 +777,17 @@ _DIM_FEATURES = {
         "width": ("linear", "panel.edge_y0", "panel.edge_y1"),
         "thickness": ("linear", "panel.bottom", "panel.top"),
     },
+    "u_channel": {
+        "length": ("linear", "end.x0", "end.x1"),
+        "bottom_width": ("linear", "wall_a.outer", "wall_b.outer"),
+        "wall_height": ("linear", "base.bottom", "wall_a.top"),
+        "thickness": ("linear", "base.bottom", "base.top"),
+    },
+    "spacer": {
+        "outer_diameter": ("diameter", "spacer.outer"),
+        "inner_diameter": ("diameter", "hole:bore"),
+        "length": ("linear", "spacer.bottom", "spacer.top"),
+    },
     "round_flange": {
         "outer_diameter": ("diameter", "flange.outer"),
         "flange_thickness": ("linear", "flange.bottom", "flange.top"),
@@ -755,8 +863,10 @@ def _named_face_map(part, part_type, hole_groups, steps=None):
             })
     result = {}
     picked = {}
-    for name, axis, sign, pick in _PLANE_FEATURES.get(part_type, []):
-        face = _pick_plane(plane_faces, axis, sign, pick)
+    for spec in _PLANE_FEATURES.get(part_type, []):
+        name, axis, sign, pick = spec[:4]
+        face = _pick_plane(plane_faces, axis, sign, pick,
+                           spec[4] if len(spec) > 4 else None)
         if face is None:
             continue
         if name == "wall.top" and "base.top" in picked \
@@ -792,8 +902,9 @@ def _named_face_map(part, part_type, hole_groups, steps=None):
         result[f"hole:{gid}"] = faces
     # 切削型（段5f）の外向き円筒とシャフト段境界面。
     outer_cyls = [c for c in cylinders if c.get("outer")]
-    if part_type == "round_flange" and outer_cyls:
-        result["flange.outer"] = [
+    if part_type in ("round_flange", "spacer") and outer_cyls:
+        result["flange.outer" if part_type == "round_flange"
+               else "spacer.outer"] = [
             max(outer_cyls, key=lambda c: c["radius_mm"])["face"]]
     if part_type == "stepped_shaft" and steps:
         # 段円筒を先に特定し、段境界面は実測境界で探す
@@ -1110,7 +1221,8 @@ def export_step_pmi(part, path, params):
             root,
             TCollection_HAsciiString(str(material["name"])),
             TCollection_HAsciiString(
-                "sheet" if part_type in ("l_bracket", "flat_panel") else "solid"),
+                "sheet" if part_type in ("l_bracket", "flat_panel",
+                                         "u_channel") else "solid"),
             float(material["density_g_cm3"]),
             TCollection_HAsciiString("density"),
             TCollection_HAsciiString("POSITIVE_RATIO_MEASURE"))
@@ -1416,6 +1528,21 @@ def flat_pattern(p):
     r = p.get("bend_radius_mm", 0) or 0
     if bend_note(p) is not None:
         r = 0
+    if p.get("part_type", "l_bracket") == "u_channel":
+        # 段6a: 壁 a の自由端から壁 b の自由端までの展開（曲げ2か所）。
+        # 各曲げで 2*(R+t) を引き曲げ代 A を足す。鋭角（R=0）は壁を外側高さ
+        # 全体で測り、底板は width-2t（L字の鋭角近似と同じ規約）。
+        if r > 0:
+            k_factor = p.get("k_factor", 0.5)
+            if k_factor is None:
+                raise ValueError("k_factor が解決できていないため展開幅を計算できない")
+            allowance = math.pi / 2 * (r + k_factor * t)
+            s1 = height - (r + t)
+            flat_width = width + 2 * height - 4 * (r + t) + 2 * allowance
+            s2 = s1 + allowance
+            s3 = s2 + width - 2 * (r + t)
+            return flat_width, [s1, s2, s3, s3 + allowance]
+        return width + 2 * height - 2 * t, [height, height + width - 2 * t]
     if r > 0:
         k_factor = p.get("k_factor", 0.5)
         if k_factor is None:
@@ -1442,9 +1569,19 @@ def export_dxf_flat(p, path):
     msp.add_lwpolyline(
         [(0, 0), (length, 0), (length, flat_width), (0, flat_width)],
         close=True)
+    y_off = 0.0
+    if p.get("part_type", "l_bracket") == "u_channel":
+        # 底板の穴は、底板の始まり（壁 a の内面＝y=t、曲げ接線 y=R+t）が
+        # 展開上の位置に写る分だけ y をずらして書く（段6a）。
+        r_eff = p.get("bend_radius_mm", 0) or 0
+        if bend_note(p) is not None:
+            r_eff = 0
+        t_eff = p["thickness_mm"]
+        y_off = (bend_lines[1] - (r_eff + t_eff)) if r_eff > 0 \
+            else (p["height_mm"] - t_eff)
     for h in p.get("holes", []):
         for x, y in h.get("centers_mm", []):
-            msp.add_circle((x, y), h["diameter_mm"] / 2.0)
+            msp.add_circle((x, y + y_off), h["diameter_mm"] / 2.0)
     for y in bend_lines:
         msp.add_line((0, y), (length, y), dxfattribs={"layer": "BEND"})
     doc.saveas(str(path))
@@ -1533,7 +1670,8 @@ def cmd_generate(request_path):
                 quiet(export_step, part, str(path))
             step_path = path
         elif o["format"] == "dxf":
-            if params.get("part_type") in ("round_flange", "stepped_shaft"):
+            if params.get("part_type") in ("round_flange", "stepped_shaft",
+                                         "spacer"):
                 result["dxf_error"] = "切削型にDXF（板金展開輪郭）は対象外のため書き出していない"
                 continue
             if params.get("k_factor", 0.5) is None and (params.get("bend_radius_mm") or 0) > 0:
@@ -1952,7 +2090,8 @@ def cmd_assembly(request_path):
         raise ValueError("interference.min_gap_mm は数値が必要")
     prune = req.get("prune", True) is not False
 
-    from build123d import Box, Compound, Pos, export_step, export_stl, import_step
+    from build123d import (Box, Compound, Cylinder, Pos, export_step,
+                           export_stl, import_step)
 
     shapes = {}
     transforms = {}
@@ -1974,6 +2113,30 @@ def cmd_assembly(request_path):
             shape = quiet(import_step, str(step_path))
             if len(shape.solids()) == 0:
                 raise ValueError(f"外部STEPから形状が得られなかった: {name}")
+        elif kind == "fastener":
+            # 標準締結部品の占有形状（段6a）。規格品そのものは生成せず、
+            # 宣言された簡略形状（頭部円柱＋軸部円柱）だけを置く。座面中心が
+            # 原点で、頭部は +z 側、軸部は -z 側。書き出すアセンブリ形状には
+            # 含めない（占有の宣言であって生成物ではないため）。
+            occ = inst.get("occupied") or {}
+            for key in ("shank_diameter_mm", "shank_length_mm",
+                        "head_diameter_mm", "head_height_mm"):
+                if not _is_num(occ.get(key)) or occ[key] <= 0:
+                    raise ValueError(f"fastener.occupied.{key} は正の数値が必要: {name}")
+            if occ.get("kind") != "bolt":
+                raise ValueError(f"fastener.occupied.kind は bolt のみ対応: {name}")
+            if occ["head_diameter_mm"] < occ["shank_diameter_mm"]:
+                raise ValueError(f"fastener の頭部径が軸径未満: {name}")
+            head = Pos(0, 0, occ["head_height_mm"] / 2) * Cylinder(
+                radius=occ["head_diameter_mm"] / 2, height=occ["head_height_mm"])
+            shank = Pos(0, 0, -occ["shank_length_mm"] / 2) * Cylinder(
+                radius=occ["shank_diameter_mm"] / 2, height=occ["shank_length_mm"])
+            shape = head + shank
+            shape, matrix, translation = apply_placement(shape, inst.get("placement"))
+            shapes[name] = shape
+            transforms[name] = (matrix, translation)
+            kinds[name] = kind
+            continue
         elif kind == "keepout_box":
             box = inst.get("box_mm")
             validate_keepout_box(box)

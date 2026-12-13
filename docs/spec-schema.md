@@ -571,3 +571,26 @@ part mounting_bracket {
   `part_conformance: "unverified"` と表示します（`stage2`／`stage3` は
   null です）。部品仕様の幾何公差（段5d）は部品ごとの段1宣言検査までで、
   モデル上検査はアセンブリ実行では行わず、部品単体適合の未検証に含みます。
+
+## 段6a: spacer・u_channel・標準締結部品参照（ADR 0007）
+
+- `spacer`（切削）: 必須寸法 `outer_diameter`／`inner_diameter`／`length`。
+  中心に貫通穴（`bore`）を1つ宣言し、径は `inner_diameter` と一致必須。
+  `bolt_holes`・板厚・DXFは宣言できません。内径の上限が外径以上なら筒にならないため
+  段1で弾きます。肉厚は（外径−測定内径）/2 で `wall_min_mm` と照合します。
+  名前つき形状要素は `spacer.bottom`／`spacer.top`（平面）、`spacer.outer`（軸）。
+- `u_channel`（板金、曲げ2か所）: 必須寸法 `length`／`bottom_width`／`wall_height`、
+  板厚 `material.thickness_mm` 必須。曲げ半径は `l_bracket` と同じ規則・K係数の扱いです。
+  曲げRは底の内幅の半分と壁高さ−板厚に収まる必要があり、収まらない場合は
+  不合格と理由が返ります。DXF展開は幅 W+2H−4(R+t)+2A（A=円弧展開長）、
+  曲げ線4本、穴位置の補正を式どおりに照合します。名前つき形状要素は
+  `base.bottom/top`、`wall_a.outer/inner/top`、`wall_b.outer/inner/top`、`end.x0/x1`。
+- アセンブリ仕様の `fasteners`: 締結部品は生成せず、`{instance, standard, designation,
+  source, occupied: {kind: "bolt", shank_diameter_mm, shank_length_mm,
+  head_diameter_mm, head_height_mm}, placement}` を宣言します。座標規約は
+  座面中心が原点、頭部が+z、軸部が−z。占有形状は段5cの干渉検査の全対に加わり、
+  接触は `contact_allowed` で明示した対だけ通ります。
+  判定器は宣言と占有形状の測定値を `fastener_refs` で照合します。
+  規格値そのもの（ISO 4762 M4x20 の寸法が正しいか）は検証せず、
+  `fastener_standard_values` を毎回「未検証」（optional）で表示します。
+  出典が無い場合は出典なしと明示します。ねじ山・座面・ナット・ワッシャーは未対応です。

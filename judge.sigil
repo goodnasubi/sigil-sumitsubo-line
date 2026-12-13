@@ -560,6 +560,10 @@ fn wall_within_tol(mn: &List<JsonNode>, readback: Int, sn: &List<JsonNode>, thic
   effects none
 {
   let wall_idx = field_idx(&mn, readback, "wall_thickness_mm");
+  let wall_a_idx = field_idx(&mn, readback, "wall_a_thickness_mm");
+  if is_num(&mn, wall_a_idx) && !within_tol(get_num(&mn, wall_a_idx), num_field(&sn, thickness_decl, "nominal"), num_field(&sn, thickness_decl, "tol_plus"), num_field(&sn, thickness_decl, "tol_minus")) {
+    return false;
+  }
   if !is_num(&mn, wall_idx) {
     return true;
   }
@@ -806,6 +810,20 @@ fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>, s
     planes.push("wall.top");
     planes.push("end.x0");
     planes.push("end.x1");
+  } else if part_type == "u_channel" {
+    planes.push("base.bottom");
+    planes.push("base.top");
+    planes.push("wall_a.outer");
+    planes.push("wall_a.inner");
+    planes.push("wall_a.top");
+    planes.push("wall_b.outer");
+    planes.push("wall_b.inner");
+    planes.push("wall_b.top");
+    planes.push("end.x0");
+    planes.push("end.x1");
+  } else if part_type == "spacer" {
+    planes.push("spacer.bottom");
+    planes.push("spacer.top");
   } else if part_type == "round_flange" {
     planes.push("flange.bottom");
     planes.push("flange.top");
@@ -834,6 +852,9 @@ fn j_feature_kind(part_type: String, feature: String, hole_ids: &List<String>, s
     return "plane";
   }
   if part_type == "round_flange" && feature == "flange.outer" {
+    return "hole";
+  }
+  if part_type == "spacer" && feature == "spacer.outer" {
     return "hole";
   }
   if part_type == "stepped_shaft" {
@@ -1023,6 +1044,29 @@ fn j_dim_feature_pair(part_type: String, dim_id: String, step_count: Int) -> Lis
       pair.push("base.bottom");
       pair.push("base.top");
     }
+  } else if part_type == "u_channel" {
+    if dim_id == "length" {
+      pair.push("end.x0");
+      pair.push("end.x1");
+    } else if dim_id == "bottom_width" {
+      pair.push("wall_a.outer");
+      pair.push("wall_b.outer");
+    } else if dim_id == "wall_height" {
+      pair.push("base.bottom");
+      pair.push("wall_a.top");
+    } else if dim_id == "thickness" {
+      pair.push("base.bottom");
+      pair.push("base.top");
+    }
+  } else if part_type == "spacer" {
+    if dim_id == "outer_diameter" {
+      pair.push("spacer.outer");
+    } else if dim_id == "inner_diameter" {
+      pair.push("hole:bore");
+    } else if dim_id == "length" {
+      pair.push("spacer.bottom");
+      pair.push("spacer.top");
+    }
   } else if part_type == "round_flange" {
     if dim_id == "outer_diameter" {
       pair.push("flange.outer");
@@ -1090,7 +1134,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let is_l_bracket = part_type == "l_bracket";
   let is_flange = part_type == "round_flange";
   let is_shaft = part_type == "stepped_shaft";
-  let is_machining = is_flange || is_shaft;
+  let is_spacer = part_type == "spacer";
+  let is_channel = part_type == "u_channel";
+  let is_machining = is_flange || is_shaft || is_spacer;
+  let is_bent = is_l_bracket || is_channel;
   // steps 宣言（段5f）の平行リスト
   let steps_decl = field_idx(&sn, sroot, "steps");
   let step_items = arr_items(&sn, steps_decl);
@@ -1146,10 +1193,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if field_idx(&sn, sroot, "part_type") >= 0 {
     pt_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "part_type"));
   }
-  if is_flat_panel || is_l_bracket || is_machining {
+  if is_flat_panel || is_l_bracket || is_channel || is_machining {
     add_jcheck(&mut checks, "part_type", "pass", "stage2", "部品型が宣言され、対応型である", pt_measured, pt_declared);
   } else {
-    add_jcheck(&mut checks, "part_type", "fail", "stage2", "part_type が未指定か未知の部品型（明示必須。l_bracket / flat_panel / round_flange / stepped_shaft）", pt_measured, pt_declared);
+    add_jcheck(&mut checks, "part_type", "fail", "stage2", "part_type が未指定か未知の部品型（明示必須。l_bracket / flat_panel / u_channel / round_flange / stepped_shaft / spacer）", pt_measured, pt_declared);
   }
 
   // --- 往復検査（stage2 必須） ---
@@ -1221,6 +1268,16 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   if is_shaft {
     dim_h = find_dim(&sn, sroot, "overall_length");
   }
+  if is_spacer {
+    dim_l = find_dim(&sn, sroot, "outer_diameter");
+    dim_w = find_dim(&sn, sroot, "outer_diameter");
+    dim_h = find_dim(&sn, sroot, "length");
+  }
+  if is_channel {
+    dim_l = find_dim(&sn, sroot, "length");
+    dim_w = find_dim(&sn, sroot, "bottom_width");
+    dim_h = find_dim(&sn, sroot, "wall_height");
+  }
   let mut outer_measured = b_null(&mut b);
   if has_readback {
     outer_measured = copy_node(&mut b, &mn, rb_bbox);
@@ -1243,7 +1300,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   }
   let outer_declared = b_arr(&mut b, outer_declared_items);
   let mut outer_dims_missing = !dim_l.found || !dim_w.found || (!is_flat_panel && !dim_h.found) || (is_flat_panel && thickness_decl_early < 0);
-  if is_flange {
+  if is_flange || is_spacer {
     outer_dims_missing = !dim_l.found || !dim_h.found;
   }
   if is_shaft {
@@ -1254,6 +1311,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), num_field(&sn, thickness_decl_early, "nominal"), num_field(&sn, thickness_decl_early, "tol_plus"), num_field(&sn, thickness_decl_early, "tol_minus"));
   } else if has_readback && dim_h.found {
     outer_z_ok = within_tol(arr_num(&mn, rb_bbox, 2), dim_h.nominal, dim_h.plus, dim_h.minus);
+    if is_channel {
+      // 両方の壁の高さを別々に照合する（外形箱の z は高い方の壁しか見ない）。測れないときは閉じる。
+      let ha = field_idx(&mn, readback, "wall_a_height_mm");
+      let hb = field_idx(&mn, readback, "wall_b_height_mm");
+      outer_z_ok = outer_z_ok && is_num(&mn, ha) && is_num(&mn, hb) && within_tol(get_num(&mn, ha), dim_h.nominal, dim_h.plus, dim_h.minus) && within_tol(get_num(&mn, hb), dim_h.nominal, dim_h.plus, dim_h.minus);
+    }
   }
   let mut outer_x_ok = false;
   let mut outer_y_ok = false;
@@ -1268,7 +1331,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     outer_y_ok = within_tol(arr_num(&mn, rb_bbox, 1), dim_w.nominal, dim_w.plus, dim_w.minus);
   }
   if outer_dims_missing {
-    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "部品型に必要な寸法id（l_bracket: flange_length/flange_width/height、flat_panel: length/width と material.thickness_mm、round_flange: outer_diameter/flange_thickness、stepped_shaft: overall_length と steps）が宣言に無い", outer_measured, outer_declared);
+    add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "部品型に必要な寸法id（l_bracket: flange_length/flange_width/height、flat_panel: length/width と material.thickness_mm、round_flange: outer_diameter/flange_thickness、stepped_shaft: overall_length と steps、u_channel: length/bottom_width/wall_height と material.thickness_mm、spacer: outer_diameter/length）が宣言に無い", outer_measured, outer_declared);
   } else if !has_readback {
     add_jcheck(&mut checks, "outer_dimensions", "fail", "stage2", "読み戻し測定が無いため外形を照合できない", outer_measured, outer_declared);
   } else if outer_x_ok && outer_y_ok && outer_z_ok {
@@ -1310,18 +1373,22 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     thick_declared = copy_node(&mut b, &sn, thickness_decl);
   }
   if is_machining && thickness_decl >= 0 {
-    add_jcheck(&mut checks, "thickness", "fail", "stage2", "切削型（round_flange/stepped_shaft）に material.thickness_mm（板厚）が宣言されている（型と宣言の不一致）", thick_measured, thick_declared);
+    add_jcheck(&mut checks, "thickness", "fail", "stage2", "切削型（round_flange/stepped_shaft/spacer）に material.thickness_mm（板厚）が宣言されている（型と宣言の不一致）", thick_measured, thick_declared);
   } else if is_shaft {
     let shaft_thick_declared = b_null(&mut b);
     add_jcheck(&mut checks, "thickness", "unverified", "optional", "stepped_shaft に板厚は無いため対象外（段径・段長さは shaft_steps で照合する）", thick_measured, shaft_thick_declared);
-  } else if is_flange {
-    let flange_thick_decl = find_dim(&sn, sroot, "flange_thickness");
+  } else if is_flange || is_spacer {
+    let mut flange_thick_id = "flange_thickness";
+    if is_spacer {
+      flange_thick_id = "length";
+    }
+    let flange_thick_decl = find_dim(&sn, sroot, flange_thick_id);
     let mut flange_thick_declared = b_null(&mut b);
     if flange_thick_decl.found {
       flange_thick_declared = copy_node(&mut b, &sn, flange_thick_decl.node);
     }
     if !flange_thick_decl.found {
-      add_jcheck(&mut checks, "thickness", "fail", "stage2", "flange_thickness 寸法が宣言に無い", thick_measured, flange_thick_declared);
+      add_jcheck(&mut checks, "thickness", "fail", "stage2", "フランジ厚さ（spacer は length）の寸法が宣言に無い", thick_measured, flange_thick_declared);
     } else if !has_readback {
       add_jcheck(&mut checks, "thickness", "fail", "stage2", "読み戻し測定が無いためフランジ厚さを照合できない", thick_measured, flange_thick_declared);
     } else if within_tol(arr_num(&mn, rb_bbox, 2), flange_thick_decl.nominal, flange_thick_decl.plus, flange_thick_decl.minus) {
@@ -1830,7 +1897,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if arr_num(&mn, rb_max, 1) - cy < edge {
         edge = arr_num(&mn, rb_max, 1) - cy;
       }
-      if is_flange {
+      if is_flange || is_spacer {
         // 円形外形では外形箱の端ではなく円周境界までの距離で測る
         let outer_dim = find_dim(&sn, sroot, "outer_diameter");
         let fc = outer_dim.nominal / 2.0;
@@ -1963,18 +2030,18 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       }
     } else if catalog_k_status == "out_of_range" {
       let mut k_scope = "optional";
-      if dxf_for_k && is_l_bracket {
+      if dxf_for_k && is_bent {
         k_scope = "stage3";
       }
       add_jcheck(&mut checks, "k_factor", "unverified", k_scope, "工法・板厚・内側曲げ半径/板厚が材料カタログのK係数表の範囲外のため、K係数は未検証（既定値で代用しない）", k_measured, k_declared_node);
     } else if catalog_k_status == "undeclared" {
       let mut k_scope = "optional";
-      if dxf_for_k && is_l_bracket {
+      if dxf_for_k && is_bent {
         k_scope = "stage3";
       }
       add_jcheck(&mut checks, "k_factor", "unverified", k_scope, "material.k_factor の明示宣言が無いため、カタログのK係数を既定値として使わない（K・DXF展開は未検証）", k_measured, k_declared_node);
     } else if catalog_k_status == "not_applicable" && (is_flat_panel || is_machining) && k_decl >= 0 {
-      add_jcheck(&mut checks, "k_factor", "fail", "stage3", "曲げの無い部品型（flat_panel/round_flange/stepped_shaft）に material.k_factor が宣言されている（型と宣言の不一致）", k_measured, k_declared_node);
+      add_jcheck(&mut checks, "k_factor", "fail", "stage3", "曲げの無い部品型（flat_panel/round_flange/stepped_shaft/spacer）に material.k_factor が宣言されている（型と宣言の不一致）", k_measured, k_declared_node);
     } else if catalog_k_status == "not_applicable" {
       add_jcheck(&mut checks, "k_factor", "unverified", "optional", "曲げが無いためK係数は対象外または未使用", k_measured, k_declared_node);
     } else {
@@ -2052,6 +2119,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   } else {
     let measured_r = get_num(&mn, bend_meas_idx);
     let mut ok = true;
+    // u_channel は曲げが2か所（x方向円筒面が2面）でなければならない（段6a）。
+    if is_channel && num_field(&mn, readback, "bend_count") != 2.0 {
+      ok = false;
+    }
     if bend_idx >= 0 && measured_r < get_num(&sn, bend_idx) - eps() {
       ok = false;
     }
@@ -2198,7 +2269,28 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut wall_measured = b_null(&mut b);
   let mut wall_value = 0.0;
   let mut has_wall_value = false;
-  if has_readback && is_flange {
+  if has_readback && is_spacer {
+    // spacer の最小肉厚は（外径−内径）/2 から、実測した穴中心と外周軸中心のずれ（偏心量）を引く
+    // （位置公差内の偏心があると最も薄い側の肉厚は同心の場合より小さい）。外周軸か穴軸の中心が
+    // 得られないときは肉厚を決められないので値なし（規則宣言ありなら fail、閉じる）。
+    let named_bore = j_find_named(&mn, readback, "hole:bore");
+    let bore_axes = arr_items(&mn, field_idx(&mn, named_bore, "axes"));
+    let named_outer = j_find_named(&mn, readback, "spacer.outer");
+    let outer_axes = arr_items(&mn, field_idx(&mn, named_outer, "axes"));
+    if bore_axes.len() == 1 && outer_axes.len() == 1 {
+      let bc = field_idx(&mn, int_at(&bore_axes, 0), "center_mm");
+      let oc = field_idx(&mn, int_at(&outer_axes, 0), "center_mm");
+      if arr_items(&mn, bc).len() == 2 {
+        if arr_items(&mn, oc).len() == 2 {
+          let ex = arr_num(&mn, bc, 0) - arr_num(&mn, oc, 0);
+          let ey = arr_num(&mn, bc, 1) - arr_num(&mn, oc, 1);
+          wall_value = (arr_num(&mn, rb_bbox, 0) - num_field(&mn, int_at(&bore_axes, 0), "diameter_mm")) / 2.0 - j_sqrt(ex * ex + ey * ey);
+          has_wall_value = true;
+          wall_measured = b_num(&mut b, wall_value);
+        }
+      }
+    }
+  } else if has_readback && is_flange {
     wall_value = arr_num(&mn, rb_bbox, 2);
     has_wall_value = true;
     wall_measured = b_num(&mut b, wall_value);
@@ -2225,6 +2317,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     let wall_idx2 = field_idx(&mn, readback, "wall_thickness_mm");
     if !is_flat_panel && is_num(&mn, wall_idx2) && get_num(&mn, wall_idx2) < wall_value {
       wall_value = get_num(&mn, wall_idx2);
+    }
+    // u_channel の壁a（y=0側）の実測板厚も最小肉厚の対象に含める
+    let wall_a_idx2 = field_idx(&mn, readback, "wall_a_thickness_mm");
+    if is_channel && is_num(&mn, wall_a_idx2) && get_num(&mn, wall_a_idx2) < wall_value {
+      wall_value = get_num(&mn, wall_a_idx2);
     }
     wall_measured = b_num(&mut b, wall_value);
   }
@@ -2278,12 +2375,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     dxf_declared_node = copy_node(&mut b, &sn, effects_decl);
   }
   if dxf_declared && is_machining {
-    add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "切削型（round_flange/stepped_shaft）に dxf 書き出しが宣言されている（展開図は板金型のみ。型と宣言の不一致）", dxf_measured, dxf_declared_node);
+    add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "切削型（round_flange/stepped_shaft/spacer）に dxf 書き出しが宣言されている（展開図は板金型のみ。型と宣言の不一致）", dxf_measured, dxf_declared_node);
   } else if !dxf_declared {
     add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "optional", "dxf が書き出し形式に宣言されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
-  } else if has_catalog_ref && is_l_bracket && k_decl_mismatch {
+  } else if has_catalog_ref && is_bent && k_decl_mismatch {
     add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "明示宣言したK係数が材料カタログと食い違うためDXF展開輪郭を合格としない", dxf_measured, dxf_declared_node);
-  } else if has_catalog_ref && is_l_bracket && !k_resolved_flag && catalog_k_status != "not_applicable" {
+  } else if has_catalog_ref && is_bent && !k_resolved_flag && catalog_k_status != "not_applicable" {
     add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "stage3", "K係数が材料カタログで解決できていない（表の範囲外・明示宣言なし等）ためDXF展開輪郭の照合は未検証（既定値で代用しない）", dxf_measured, dxf_declared_node);
   } else if node_kind(&mn, dxf_meas) != 6 {
     let dxf_err = get_str(&mn, field_idx(&mn, mroot, "dxf_error"));
@@ -2308,6 +2405,18 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     if r_nom > 0.0 {
       expected_flat = dim_w.nominal + dim_h.nominal - 2.0 * (r_nom + t_nom) + 1.5707963267948966 * (r_nom + k_effective * t_nom);
     }
+    // u_channel（段6a）は曲げ2か所: 各曲げで 2(R+t) を引き曲げ代 A を足す。
+    // 鋭角（R=0）は 底幅 + 2*壁高さ − 2*板厚。穴の y は展開上の底板位置へずらす。
+    let mut dxf_y_off = 0.0;
+    if is_channel {
+      expected_flat = dim_w.nominal + 2.0 * dim_h.nominal - 2.0 * t_nom;
+      dxf_y_off = dim_h.nominal - t_nom;
+      if r_nom > 0.0 {
+        let allowance = 1.5707963267948966 * (r_nom + k_effective * t_nom);
+        expected_flat = dim_w.nominal + 2.0 * dim_h.nominal - 4.0 * (r_nom + t_nom) + 2.0 * allowance;
+        dxf_y_off = dim_h.nominal - 2.0 * (r_nom + t_nom) + allowance;
+      }
+    }
     if is_flat_panel {
       // 曲げなし: DXF輪郭はそのまま length x width で、曲げ線は無い。
       expected_flat = dim_w.nominal;
@@ -2323,6 +2432,36 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     if is_flat_panel {
       if bend_lines.len() != 0 {
         dxf_ok = false;
+      }
+    } else if is_channel {
+      let mut line_a = dim_h.nominal;
+      let mut line_b = dim_h.nominal + dim_w.nominal - 2.0 * t_nom;
+      let mut line_count = 2;
+      if r_nom > 0.0 {
+        let allowance = 1.5707963267948966 * (r_nom + k_effective * t_nom);
+        line_a = dim_h.nominal - (r_nom + t_nom);
+        line_b = line_a + allowance + dim_w.nominal - 2.0 * (r_nom + t_nom);
+        line_count = 4;
+        if bend_lines.len() == 4 && fabs(get_num(&mn, int_at(&bend_lines, 1)) - (line_a + allowance)) > 0.001 {
+          dxf_ok = false;
+        }
+        if bend_lines.len() == 4 && fabs(get_num(&mn, int_at(&bend_lines, 3)) - (line_b + allowance)) > 0.001 {
+          dxf_ok = false;
+        }
+      }
+      if bend_lines.len() != line_count {
+        dxf_ok = false;
+      } else {
+        if fabs(get_num(&mn, int_at(&bend_lines, 0)) - line_a) > 0.001 {
+          dxf_ok = false;
+        }
+        if r_nom > 0.0 {
+          if fabs(get_num(&mn, int_at(&bend_lines, 2)) - line_b) > 0.001 {
+            dxf_ok = false;
+          }
+        } else if fabs(get_num(&mn, int_at(&bend_lines, 1)) - line_b) > 0.001 {
+          dxf_ok = false;
+        }
       }
     } else if r_nom > 0.0 {
       let bend_allowance = 1.5707963267948966 * (r_nom + k_effective * t_nom);
@@ -2354,7 +2493,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           let circ = int_at(&circles, cj2);
           let center = field_idx(&mn, circ, "center_mm");
           let ex = arr_num(&mn, center, 0) - float_at(&dx, dxi);
-          let ey = arr_num(&mn, center, 1) - float_at(&dy, dxi);
+          let ey = arr_num(&mn, center, 1) - (float_at(&dy, dxi) + dxf_y_off);
           let d2 = ex * ex + ey * ey;
           if d2 <= best_d2 && within_tol(num_field(&mn, circ, "diameter_mm"), float_at(&d_nom, dxi), float_at(&d_plus, dxi), float_at(&d_minus, dxi)) {
             best_c = cj2;
@@ -3865,6 +4004,14 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     instances.push(instance.clone());
     ki = ki + 1;
   }
+  // 標準締結部品参照（段6a）。占有形状として干渉検査の対に加わる。
+  let fasteners = arr_items(&sn, field_idx(&sn, sroot, "fasteners"));
+  let mut fsi = 0;
+  while fsi < fasteners.len() {
+    let instance = get_str(&sn, field_idx(&sn, int_at(&fasteners, fsi), "instance"));
+    instances.push(instance.clone());
+    fsi = fsi + 1;
+  }
 
   let meas_ok = get_bool(&mn, field_idx(&mn, mroot, "ok"));
   let meas_instances = arr_items(&mn, field_idx(&mn, mroot, "instances"));
@@ -3931,6 +4078,47 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
       xi = xi + 1;
     }
   }
+  // 締結部品参照: 規格・呼び・出典・占有形状の寸法が測定結果の写しと一致するか
+  let mut fx = 0;
+  let mut fastener_problem = "";
+  let mut fastener_source_missing = false;
+  while fx < fasteners.len() && refs_problem == "" {
+    let decl = int_at(&fasteners, fx);
+    let instance = get_str(&sn, field_idx(&sn, decl, "instance"));
+    let mut found = -1;
+    let mut mi = 0;
+    while mi < meas_instances.len() {
+      let meas = int_at(&meas_instances, mi);
+      if get_str(&mn, field_idx(&mn, meas, "instance")) == instance.clone() {
+        found = meas;
+      }
+      mi = mi + 1;
+    }
+    if get_str(&sn, field_idx(&sn, decl, "source")) == "出典なし" {
+      fastener_source_missing = true;
+    }
+    if found < 0 {
+      fastener_problem = cat("測定結果に締結部品インスタンスが無い: ", instance.clone());
+    } else {
+      let meas_f = field_idx(&mn, found, "fastener");
+      let decl_occ = field_idx(&sn, decl, "occupied");
+      let meas_occ = field_idx(&mn, meas_f, "occupied");
+      if get_str(&mn, field_idx(&mn, found, "kind")) != "fastener" || node_kind(&mn, meas_f) != 6 || node_kind(&mn, meas_occ) != 6
+        || get_str(&mn, field_idx(&mn, meas_f, "standard")) != get_str(&sn, field_idx(&sn, decl, "standard"))
+        || get_str(&mn, field_idx(&mn, meas_f, "designation")) != get_str(&sn, field_idx(&sn, decl, "designation"))
+        || get_str(&mn, field_idx(&mn, meas_f, "source")) != get_str(&sn, field_idx(&sn, decl, "source"))
+        || fabs(num_field(&mn, meas_occ, "shank_diameter_mm") - num_field(&sn, decl_occ, "shank_diameter_mm")) > 0.000001
+        || fabs(num_field(&mn, meas_occ, "shank_length_mm") - num_field(&sn, decl_occ, "shank_length_mm")) > 0.000001
+        || fabs(num_field(&mn, meas_occ, "head_diameter_mm") - num_field(&sn, decl_occ, "head_diameter_mm")) > 0.000001
+        || fabs(num_field(&mn, meas_occ, "head_height_mm") - num_field(&sn, decl_occ, "head_height_mm")) > 0.000001 {
+        fastener_problem = cat("締結部品参照（規格・呼び・出典・占有形状の寸法）が測定に使った宣言と一致しない: ", instance.clone());
+      }
+    }
+    if fastener_problem != "" {
+      refs_problem = fastener_problem.clone();
+    }
+    fx = fx + 1;
+  }
   let mut refs_measured = b_null(&mut b);
   if field_idx(&mn, mroot, "instances") >= 0 {
     refs_measured = copy_node(&mut b, &mn, field_idx(&mn, mroot, "instances"));
@@ -3942,11 +4130,37 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   if field_idx(&sn, sroot, "external") >= 0 {
     refs_declared_items.push(copy_node(&mut b, &sn, field_idx(&sn, sroot, "external")));
   }
+  if field_idx(&sn, sroot, "fasteners") >= 0 {
+    refs_declared_items.push(copy_node(&mut b, &sn, field_idx(&sn, sroot, "fasteners")));
+  }
   let refs_declared = b_arr(&mut b, refs_declared_items);
   if refs_problem == "" {
-    add_jcheck(&mut checks, "assembly_refs", "pass", "stage5c", "部品仕様と外部STEPの参照（パス・名前・版・SHA-256）が測定結果と一致する", refs_measured, refs_declared);
+    add_jcheck(&mut checks, "assembly_refs", "pass", "stage5c", "部品仕様と外部STEPの参照（パス・名前・版・SHA-256）と締結部品の占有形状宣言が測定結果と一致する", refs_measured, refs_declared);
   } else {
     add_jcheck(&mut checks, "assembly_refs", "fail", "stage5c", refs_problem.clone(), refs_measured, refs_declared);
+  }
+
+  // --- 標準締結部品参照（段6a、ADR 0007） ---
+  let fastener_measured = b_null(&mut b);
+  let mut fastener_declared = b_null(&mut b);
+  if field_idx(&sn, sroot, "fasteners") >= 0 {
+    fastener_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "fasteners"));
+  }
+  if fasteners.len() == 0 {
+    add_jcheck(&mut checks, "fastener_refs", "unverified", "optional", "標準締結部品参照（fasteners）は宣言されていない", fastener_measured, fastener_declared);
+  } else if fastener_problem != "" {
+    add_jcheck(&mut checks, "fastener_refs", "fail", "stage5c", fastener_problem.clone(), fastener_measured, fastener_declared);
+  } else if refs_problem != "" {
+    add_jcheck(&mut checks, "fastener_refs", "fail", "stage5c", "アセンブリ参照の照合に失敗したため締結部品参照も合格にしない", fastener_measured, fastener_declared);
+  } else {
+    add_jcheck(&mut checks, "fastener_refs", "pass", "stage5c", "締結部品の規格・呼び・出典・占有形状が宣言され、測定に使った宣言と一致し、占有形状として干渉検査の全対に加わった（規格品は生成しない。占有形状は頭部円柱＋軸部円柱の簡略形状）", fastener_measured, fastener_declared);
+    let mut std_reason = "規格値そのもの（出典の寸法表との一致、ねじ山・強度・締付トルク・座金やナットの有無）は検証していない。占有形状は宣言値どおりの簡略形状で、実物の規格寸法を保証しない";
+    if fastener_source_missing {
+      std_reason = "出典なしと宣言された規格値を含む。規格値の正しさは未検証で、占有形状は宣言値どおりの簡略形状である（出典を捏造していない）";
+    }
+    let std_measured = b_null(&mut b);
+    let std_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "fasteners"));
+    add_jcheck(&mut checks, "fastener_standard_values", "unverified", "optional", std_reason, std_measured, std_declared);
   }
 
   // --- 往復検査（アセンブリSTEPの読み戻し） ---

@@ -52,6 +52,7 @@ forge-attest で署名・検証できます。
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了（5a〜5f完了）** |
+| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。後続小段は未着手 |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
@@ -303,6 +304,12 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5e.py
 python3 sumitsubo.py examples/mounting_bracket_pmi.json --python .venv/bin/python
 # テスト（段5f: フランジ/シャフト正常系・PCD/段/はめあい/位置度/同軸度の壊した仕様・アセンブリ）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5f.py
+# テスト（段6a: spacer／u_channel／標準締結部品参照の正常系・壊した仕様・占有形状の干渉）
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6a.py
+# 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
+python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
+python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python
+python3 sumitsubo.py examples/channel_spacer_bolt_assembly.json --python .venv/bin/python
 # 切削型の正常仕様（円周穴配置・位置度・PMI往復／段・はめあい・同軸度・PMI往復）
 python3 sumitsubo.py examples/round_flange.json --python .venv/bin/python
 python3 sumitsubo.py examples/stepped_shaft.json --python .venv/bin/python
