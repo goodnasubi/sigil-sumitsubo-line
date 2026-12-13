@@ -1,8 +1,8 @@
 # Sigil Sumitsubo（墨壺）
 
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
-レビューするための CAD ソフトです。現在は設計段階（段0完了）で未実装のため、
-使える機能はまだありません。
+レビューするための CAD ソフトです。段1（仕様チェッカ）が完了し、
+設計仕様の欠落・矛盾を機械検査できます。幾何生成は段2で未実装です。
 墨壺は、糸を張って正確な線を打つ大工道具です。打った線から外れたら通らない、
 という性質をそのまま設計の検査に持ち込みます。
 
@@ -33,7 +33,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 | 段 | 内容 | 状態 |
 |---|---|---|
 | 段0 | 仕様スキーマと ADR の固定 | **完了** |
-| 段1 | 仕様チェッカ（幾何なし。欠落・矛盾の検出と機械可読な仕様一覧） | 未着手 |
+| 段1 | 仕様チェッカ（幾何なし。欠落・矛盾の検出と機械可読な仕様一覧） | **完了** |
 | 段2 | 汎用部品1点の生成と STEP／STL 書き出し、読み戻しによる往復検査（MVP の核） | 未着手 |
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | 未着手 |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | 未着手 |
@@ -43,8 +43,45 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 
 ## 状態
 
-**段0は完了しました。実装は未着手です。** 使える機能はまだありません。
-本リポジトリにあるのは、目的・方式・仕様スキーマ案を固定する文書だけです。
+**段1完了。仕様チェッカが使えます。幾何生成は段2で未実装です。**
+チェッカ（`checker.sigil`、Sigil 実装）は、仕様 JSON
+（[docs/spec-schema.md](docs/spec-schema.md) §4 形式）の必須項目欠落・
+材料未指定・効果未宣言・公差矛盾・単位混在・製造規則の関係制約違反などを
+理由付きで弾き、宣言仕様の完全な写し（`spec`）と検査結果
+（合格／不合格／未検証）を機械可読 JSON で出します。穴中心の範囲・
+端距離・板端跨ぎ検査は、原点が角である規約
+（`coordinate_system.origin_convention: "corner"` 等、詳細は
+[docs/spec-schema.md](docs/spec-schema.md) §4）が明示された場合に限り行い、
+原点が中心等の場合や規約が判定できない場合は未検証と明示します。
+幾何が要る検査（干渉・質量・体積の実測照合）は
+未検証と表示し、成果物適合判定（conformance）は段1では未検証です。
+
+## 使い方
+
+Sigil 処理系（`sigil`）が必要です。
+
+```sh
+# チェッカを build する
+sigil build --raw-argv checker.sigil main -o checker
+
+# 仕様を検査する（結果 JSON が標準出力へ、終了コードは不合格時1・それ以外0）
+./checker examples/mounting_bracket.json
+
+# 設計プログラムが要求する効果を宣言と静的照合する
+./checker examples/mounting_bracket.json --require-write step --require-read spec
+
+# テスト（正常系・壊した系・任意項目欠落系）
+sh test.sh
+```
+
+出力 JSON には、入力宣言の完全な写し `spec`（units／coordinate_system／
+mass_max_g／volume_max_cm3／clearance／manufacturing を含む全項目）、
+仕様一覧の要約（name／version／material／envelope_mm／dimensions／holes／
+effects）、検査一覧 `checks`（id／status／scope／reason）、
+段1必須集合の判定 `stage1`、総合判定 `overall`、成果物適合判定
+`conformance` が入ります。`examples/` には正常な板金ブラケット仕様
+（角原点）1件、原点が中心で負座標の穴を持つ正常仕様1件と、
+意図的に壊した仕様・任意項目を欠いた仕様が項目ごとに入っています。
 
 ## Sigil 一族での位置づけ
 

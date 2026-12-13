@@ -14,7 +14,7 @@
 |---|---|---|---|
 | `name` | 必須 | 文字列 | 部品名 |
 | `version` | 必須 | 文字列 | 仕様の版。仕様を変えたら版も変える |
-| `coordinate_system` | 必須 | 文字列＋軸の定義 | 原点・基準面・軸方向。寸法と穴位置はすべてこの座標系で表す |
+| `coordinate_system` | 必須 | 文字列＋軸の定義 | 原点・基準面・軸方向。寸法と穴位置はすべてこの座標系で表す。原点の置き方は任意項目 `origin_convention`（`corner`／`center`／`other`）で明示できる（§4） |
 | `material.name` | 必須 | 文字列 | 材質（例: aluminum_5052） |
 | `material.thickness` | 板金では必須 | mm ±公差 | 板厚 |
 | `material.density` | 任意 | g/cm³ | 質量算出用。未指定なら質量検査は未検証 |
@@ -102,6 +102,7 @@ part mounting_bracket {
   "units": { "length": "mm", "mass": "g", "density": "g/cm3", "volume": "cm3" },
   "coordinate_system": {
     "origin": "base_flange_corner",
+    "origin_convention": "corner",
     "axes": { "x": "length", "y": "width", "z": "height" }
   },
   "material": {
@@ -149,3 +150,29 @@ part mounting_bracket {
 `pass`（合格）／`fail`（不合格）／`unverified`（未検証）と、
 測定値・宣言値・判定理由を含める想定です。総合判定も同じ3状態で出します
 （規則は ADR 0001 決定 3）。項目の詳細は段2で固定します。
+
+段1チェッカの出力 JSON は、入力宣言の完全な写しを `spec` オブジェクトに
+含めます（`units`、`coordinate_system`、`mass_max_g`、`volume_max_cm3`、
+`clearance`、`manufacturing` を含む全項目）。要約項目だけでは、質量上限や
+製造条件などが異なる宣言が同一レポートになり得るため、検査結果と一緒に
+読む宣言の正本は `spec` です。
+
+原点規約と穴の検査:
+
+- `envelope_mm` は外形が収まる上限の箱であり、部品が座標系の
+  `[0, x_max] × [0, y_max]` を占めることは意味しません。原点が部品中心等
+  の場合、穴中心の座標は負にもなり得ます。
+- 穴中心の範囲・端距離・板端跨ぎ検査は、原点が角である規約が明示された
+  場合に限って行います。角原点規約とは、原点が穴配置面の角にあり、
+  x 方向へ `envelope_mm.x_max`、y 方向へ `envelope_mm.y_max` まで部品が
+  占める宣言です。明示の方法は `coordinate_system.origin_convention` に
+  `"corner"` と書くことです。`origin_convention` が指定されている場合は
+  その値が優先し、`origin` の名前では判定しません。
+  `origin_convention` が未指定の場合は、この
+  例（`origin: "base_flange_corner"`）との互換のため、`origin` が
+  `"corner"` そのものか `"_corner"` で終わる場合だけ角原点とみなします。
+- `origin_convention` が `"center"`／`"other"` の場合、および原点規約が
+  判定できない場合は、穴中心の範囲・端距離・板端跨ぎ検査を
+  `unverified` とし、その理由を検査結果に明示します。正常な負座標の穴を
+  弾くことはしません（例: `examples/center_origin_bracket.json`）。
+  実際の配置範囲が宣言される段以降で、この検査は実範囲に対して行います。
