@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Sumitsubo 段4 出所証明 CLI（マニフェストの作成・署名・検証）。
+
+「どの仕様から、どのパラメータ・どの道具の版で、どの検査結果を経て生まれた
+生成物か」をマニフェスト（正規化 JSON）にまとめ、forge-attest
+（goodnasubi/sigil-forge-attest）でマニフェストを成果物として署名・検証する。
+
+  manifest  仕様 JSON・検査結果 JSON（sumitsubo.py の出力）・生成物から
+            マニフェストを作る。時刻は入れない（同じ入力から同じバイト列）。
+  sign      forge-attest sign でマニフェストに署名し、証明（attest）を作る。
+  verify    forge-attest verify でマニフェストの署名を検証し、さらに手元の
+            仕様・検査結果・生成物を再計算したハッシュとマニフェストの記載を
+            照合する。結果は機械可読 JSON（Atelier の入力）で標準出力へ出す。
+
+ハッシュは「その時点の成果物の同定」に使うもので、再生成したときのバイト列の
+完全一致（再現性）は主張しない（STEP には生成時刻等が入り得る。ADR 0001 決定8、
+ADR 0005）。再現性は「仕様＋版固定で再生成し、測定値が一致すること」で示す。
+
+鍵・信頼束・失効一覧・ロック表・許可表・ポリシー・時刻の旗は forge-attest の
+形式と意味のまま渡す（鍵は 0600 の 32 バイトの生のスカラー。中身は読まない）。
+本 CLI は秘密鍵を読まず、パスを forge-attest へ渡すだけである。
+
+使い方:
+  attest.py manifest --spec SPEC --result RESULT --out MANIFEST
+                     [--python <build123d入りPython>] [--artifacts-dir DIR]
+  attest.py sign     --manifest MANIFEST --key KEY --trust-bundle B --revocations R
+                     --out ATTEST --source-commit SHA [--source-repo O/R]
+                     [--built-at T] <時刻の旗> [--forge-attest BIN]
+  attest.py verify   --manifest MANIFEST --attest ATTEST --spec SPEC --result RESULT
+                     --trust-bundle B --revocations R --lock L --allowlist W
+                     [--policy P] [--artifacts-dir DIR] [--report FILE]
+                     <時刻の旗> [--forge-attest BIN]
+
+  時刻の旗: --clock-error SEC | --time-lower S --time-upper S | --time-supply FILE
+  --forge-attest 既定は環境変数 FORGE_ATTEST、なければ PATH の forge-attest。
+
+終了コード:
+  manifest / sign: 0 = 成功、2 = 入力の誤り・実行できない（標準エラーに理由）。
+  verify: 0 = 全照合が合格（verified pass）、1 = いずれかが不合格（fail）、
+          2 = 署名を検証できなかった（unverified。時刻・信頼束の読めない等）。
+          verify は 0〜2 のどれでも結果 JSON を標準出力へ出す。
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from sumitsubo import generation_params  # noqa: E402
+
+MANIFEST_SCHEMA = "sumitsubo-manifest-v1"
+VERIFY_SCHEMA = "sumitsubo-verify-v1"
+ARTIFACT_KIND = "sumitsubo-manifest"
+DEFAULT_SOURCE_REPO = "goodnasubi/sigil-sumitsubo-line"
+BACKEND_PACKAGES = ("build123d", "cadquery-ocp-novtk", "ezdxf")
+IDENTITY_NOTE = (
+    "ハッシュはマニフェスト作成時点の成果物の同定であり、再生成したときのバイト列の"
+    "完全一致（再現性）は主張しない。再現性は仕様と版固定で再生成し測定値が一致する"
+    "ことで示す。")
+MAX_JSON_BYTES = 4 * 1024 * 1024
+
+
+class InputError(Exception):
+    pass
+
+
+def canonical_bytes(obj):
+    """正規化 JSON（キー辞書順・空白なし・UTF-8）。ハッシュとマニフェスト本体に使う。"""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode("utf-8")
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(64 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+            size += len(chunk)
+    return h.hexdigest(), size
+
+
+def read_json(path, what):
+    p = Path(path)
+    try:
+        if p.stat().st_size > MAX_JSON_BYTES:
+            raise InputError(f"{what} が大きすぎる（{MAX_JSON_BYTES} バイトまで）: {path}")
+        return json.loads(p.read_text(encoding="utf-8"))
+    except InputError:
+        raise
+    except (OSError, ValueError) as e:
+        raise InputError(f"{what} を読めない: {path}: {e}") from e
+
+
+def pinned_requirements():
+    """requirements-backend.txt の「名前==版」を読む（宣言された信頼基盤の一覧）。"""
+    req = HERE / "requirements-backend.txt"
+    pins = {}
+    for line in req.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name, sep, version = line.partition("==")
+        if not sep:
+            raise InputError(f"requirements-backend.txt の行が「名前==版」でない: {line}")
+        pins[name.strip()] = version.strip()
+    return pins
+
+
+def backend_versions(python):
+    """build123d 入り Python から、版固定した依存一式の導入版を取り出す。
+
+    記録するのは実際に導入されている版で、固定版と違うものは pin_mismatch に並べる
+    （マニフェストは事実を記録する。違いを隠さず、合否の判定もしない）。"""
+    pins = pinned_requirements()
+    for n in BACKEND_PACKAGES:
+        if n not in pins:
+            raise InputError(f"requirements-backend.txt に {n} が無い")
+    code = (
+        "import json, sys, importlib.metadata as m\n"
+        "names = json.loads(sys.argv[1])\n"
+        "out = {}\n"
+        "for n in names:\n"
+        "    try:\n"
+        "        out[n] = m.version(n)\n"
+        "    except m.PackageNotFoundError:\n"
+        "        out[n] = None\n"
+        "print(json.dumps({'python': sys.version.split()[0], 'packages': out}))\n")
+    proc = subprocess.run([python, "-I", "-c", code, json.dumps(sorted(pins))],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise InputError(f"バックエンドの版を取得できない（{python}）: {proc.stderr.strip()}")
+    info = json.loads(proc.stdout)
+    missing = [n for n in BACKEND_PACKAGES if info["packages"].get(n) is None]
+    if missing:
+        raise InputError(f"バックエンドのパッケージが見つからない: {', '.join(missing)}（{python}）")
+    info["pin_mismatch"] = [
+        {"name": n, "pinned": v, "installed": info["packages"].get(n)}
+        for n, v in sorted(pins.items()) if info["packages"].get(n) != v]
+    return info
+
+
+def requirements_sha256():
+    return sha256_file(HERE / "requirements-backend.txt")[0]
+
+
+def source_commit_of_tool():
+    """本 CLI の置かれたリポジトリのコミット（取れなければ null）。マニフェストの参考情報。"""
+    try:
+        proc = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and len(out) == 40 else None
+
+
+def declared_dir(spec, fmt):
+    for w in spec.get("effects", {}).get("writes", []) or []:
+        if w.get("format") == fmt:
+            return w.get("dir")
+    return None
+
+
+def artifact_path(spec, fmt, name, artifacts_dir):
+    """生成物の場所。--artifacts-dir があればそこ、なければ宣言フォルダ（作業ディレクトリ相対）。"""
+    if Path(name).name != name or name in ("", ".", ".."):
+        raise InputError(f"生成物の名前が不正: {name!r}")
+    if artifacts_dir is not None:
+        return Path(artifacts_dir) / name
+    d = declared_dir(spec, fmt)
+    if d is None:
+        raise InputError(f"形式 {fmt} の宣言フォルダが仕様に無い（--artifacts-dir で指定する）")
+    return Path.cwd() / d / name
+
+
+def result_summary(result):
+    keys = ("stage1", "stage2", "stage3", "overall", "conformance")
+    out = {k: result.get(k) for k in keys}
+    out["checks"] = [{"id": c.get("id"), "scope": c.get("scope"), "status": c.get("status")}
+                     for c in result.get("checks", []) or []]
+    return out
+
+
+# --- manifest ---------------------------------------------------------------
+
+def build_manifest(spec, result, python, artifacts_dir):
+    if not isinstance(spec, dict) or not isinstance(result, dict):
+        raise InputError("仕様と検査結果は JSON オブジェクトである必要がある")
+    if "spec" not in result:
+        raise InputError("検査結果に宣言仕様の写し spec が無い（sumitsubo.py の出力を渡す）")
+    if canonical_bytes(result["spec"]) != canonical_bytes(spec):
+        raise InputError("検査結果の spec が渡された仕様と一致しない（別の仕様で判定した結果は束ねない）")
+    if result.get("name") not in (None, spec.get("name")):
+        raise InputError("検査結果の部品名が仕様と一致しない")
+
+    artifacts = []
+    for f in result.get("files", []) or []:
+        fmt = f.get("format")
+        name = Path(f.get("path", "")).name
+        path = artifact_path(spec, fmt, name, artifacts_dir)
+        if not path.is_file() or path.is_symlink():
+            raise InputError(f"生成物が見つからない（またはシンボリックリンク）: {path}")
+        digest, size = sha256_file(path)
+        if f.get("bytes") is not None and f["bytes"] != size:
+            raise InputError(f"生成物の大きさが検査結果の記録と違う（生成後に変わった）: {path}")
+        artifacts.append({"format": fmt, "name": name, "bytes": size, "sha256": digest})
+    artifacts.sort(key=lambda a: (a["format"] or "", a["name"]))
+
+    backend = backend_versions(python)
+    return {
+        "schema": MANIFEST_SCHEMA,
+        "part": {"name": spec.get("name"), "version": spec.get("version")},
+        "spec": {"sha256": sha256_hex(canonical_bytes(spec)), "content": spec},
+        "params": generation_params(spec),
+        "backend": {
+            "name": "build123d",
+            "python": backend["python"],
+            "packages": backend["packages"],
+            "pin_mismatch": backend["pin_mismatch"],
+            "requirements_sha256": requirements_sha256(),
+        },
+        "tool": {"repo": DEFAULT_SOURCE_REPO, "commit": source_commit_of_tool()},
+        "result": dict(result_summary(result), sha256=sha256_hex(canonical_bytes(result))),
+        "artifacts": artifacts,
+        "identity_note": IDENTITY_NOTE,
+    }
+
+
+def cmd_manifest(args):
+    spec = read_json(args.spec, "仕様 JSON")
+    result = read_json(args.result, "検査結果 JSON")
+    manifest = build_manifest(spec, result, args.python, args.artifacts_dir)
+    out = Path(args.out)
+    try:
+        with open(out, "xb") as f:  # 既存は上書きしない（forge-attest と同じ排他的な作成）
+            f.write(canonical_bytes(manifest) + b"\n")
+    except FileExistsError as e:
+        raise InputError(f"出力先が既にある（上書きしない）: {out}") from e
+    print(f"manifest {out} sha256={sha256_file(out)[0]}")
+    return 0
+
+
+# --- forge-attest の呼び出し ---------------------------------------------------
+
+def forge_binary(arg):
+    b = arg or os.environ.get("FORGE_ATTEST") or shutil.which("forge-attest")
+    if not b:
+        raise InputError("forge-attest が見つからない（--forge-attest か環境変数 FORGE_ATTEST）")
+    return b
+
+
+def time_flags(args):
+    flags = []
+    if args.clock_error is not None:
+        flags += ["--clock-error", args.clock_error]
+    if args.time_lower is not None or args.time_upper is not None:
+        if args.time_lower is None or args.time_upper is None:
+            raise InputError("--time-lower と --time-upper は両方指定する")
+        flags += ["--time-lower", args.time_lower, "--time-upper", args.time_upper]
+    if args.time_supply is not None:
+        flags += ["--time-supply", args.time_supply]
+    if not flags:
+        raise InputError("時刻の旗が無い（--clock-error / --time-lower と --time-upper / --time-supply）")
+    return flags
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def cmd_sign(args):
+    manifest = read_json(args.manifest, "マニフェスト")
+    if manifest.get("schema") != MANIFEST_SCHEMA:
+        raise InputError(f"マニフェストの schema が {MANIFEST_SCHEMA} でない")
+    part = manifest.get("part", {})
+    argv = [forge_binary(args.forge_attest), "sign",
+            "--key", args.key, "--trust-bundle", args.trust_bundle,
+            "--revocations", args.revocations, "--artifact", args.manifest,
+            "--out", args.out, "--kind", ARTIFACT_KIND,
+            "--name", f"{part.get('name')}.manifest",
+            "--version", str(part.get("version")),
+            "--built-at", args.built_at or utc_now(),
+            "--source-repo", args.source_repo, "--source-commit", args.source_commit]
+    argv += time_flags(args)
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    return 0 if proc.returncode == 0 else 2
+
+
+# --- verify -----------------------------------------------------------------
+
+def check(cid, status, reason, expected=None, actual=None):
+    return {"id": cid, "status": status, "reason": reason,
+            "expected": expected, "actual": actual}
+
+
+def unverified_signature(reason):
+    c = check("signature", "unverified", "forge-attest が検証を実行できなかった: " + reason)
+    signature = {"status": "unverified", "result": None, "action": None, "key_id": None,
+                 "verified_at": None, "forge_attest_exit": None, "forge_attest_report": None}
+    return c, signature
+
+
+def verify_signature(args):
+    # forge-attest の解決・起動に失敗しても「検証できなかった」（unverified）として
+    # 通常の結果出力に流す。結果 JSON を出さずに終わると、表示側が状態を取れない。
+    try:
+        binary = forge_binary(args.forge_attest)
+    except InputError as e:
+        return unverified_signature(str(e))
+    argv = [binary, "verify",
+            "--artifact", args.manifest, "--attest", args.attest,
+            "--trust-bundle", args.trust_bundle, "--revocations", args.revocations,
+            "--lock", args.lock, "--allowlist", args.allowlist]
+    if args.policy:
+        argv += ["--policy", args.policy]
+    argv += time_flags(args)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as e:
+        return unverified_signature(f"forge-attest を起動できなかった（{binary}）: {e}")
+    report = None
+    if proc.stdout.strip():
+        try:
+            report = json.loads(proc.stdout)
+        except ValueError:
+            report = None
+    if proc.returncode == 0 and report is not None and report.get("action") == "pass" \
+            and report.get("result", {}).get("name") == "Verified":
+        c = check("signature", "pass", "forge-attest がマニフェストの署名を検証した（Verified）")
+    elif proc.returncode == 0 and report is not None:
+        # warn モードで通した（pass_warn）場合も「署名検証済み」とは言わない。
+        name = report.get("result", {}).get("name")
+        c = check("signature", "fail",
+                  f"forge-attest は通したが Verified ではない（{name}、{report.get('action')}）")
+    elif proc.returncode == 1:
+        name = (report or {}).get("result", {}).get("name")
+        c = check("signature", "fail", f"forge-attest が署名検証を不合格にした（{name}）")
+    else:
+        c = check("signature", "unverified",
+                  "forge-attest が検証を実行できなかった: " + proc.stderr.strip())
+    signature = {
+        "status": c["status"],
+        "result": (report or {}).get("result", {}).get("name"),
+        "action": (report or {}).get("action"),
+        "key_id": (report or {}).get("key_id"),
+        "verified_at": (report or {}).get("verified_at"),
+        "forge_attest_exit": proc.returncode,
+        "forge_attest_report": report,
+    }
+    return c, signature
+
+
+def verify_contents(manifest, spec, result, artifacts_dir):
+    checks = []
+    m_spec = manifest.get("spec", {})
+    actual = sha256_hex(canonical_bytes(spec))
+    ok = actual == m_spec.get("sha256") and canonical_bytes(m_spec.get("content")) == canonical_bytes(spec)
+    checks.append(check("spec", "pass" if ok else "fail",
+                        "仕様がマニフェストの記載と一致する" if ok
+                        else "仕様がマニフェストの記載と一致しない",
+                        m_spec.get("sha256"), actual))
+
+    m_result = manifest.get("result", {})
+    actual = sha256_hex(canonical_bytes(result))
+    summary_ok = all(m_result.get(k) == v for k, v in result_summary(result).items())
+    ok = actual == m_result.get("sha256") and summary_ok
+    checks.append(check("result", "pass" if ok else "fail",
+                        "検査結果がマニフェストの記載と一致する" if ok
+                        else "検査結果がマニフェストの記載と一致しない",
+                        m_result.get("sha256"), actual))
+
+    ok = canonical_bytes(result.get("spec")) == canonical_bytes(spec)
+    checks.append(check("result_spec", "pass" if ok else "fail",
+                        "検査結果の spec が仕様と一致する" if ok
+                        else "検査結果の spec が仕様と一致しない"))
+
+    recorded = {(f.get("format"), Path(f.get("path", "")).name)
+                for f in result.get("files", []) or []}
+    listed = {(a.get("format"), a.get("name")) for a in manifest.get("artifacts", []) or []}
+    ok = recorded == listed
+    checks.append(check("artifact_list", "pass" if ok else "fail",
+                        "生成物の一覧が検査結果とマニフェストで一致する" if ok
+                        else "生成物の一覧が検査結果とマニフェストで一致しない",
+                        sorted(f"{a}:{b}" for a, b in listed),
+                        sorted(f"{a}:{b}" for a, b in recorded)))
+
+    for a in manifest.get("artifacts", []) or []:
+        cid = f"artifact:{a.get('format')}:{a.get('name')}"
+        try:
+            path = artifact_path(spec, a.get("format"), a.get("name", ""), artifacts_dir)
+        except InputError as e:
+            checks.append(check(cid, "fail", str(e), a.get("sha256"), None))
+            continue
+        if not path.is_file() or path.is_symlink():
+            checks.append(check(cid, "fail", f"生成物が見つからない（またはシンボリックリンク）: {path}",
+                                a.get("sha256"), None))
+            continue
+        digest, size = sha256_file(path)
+        ok = digest == a.get("sha256") and size == a.get("bytes")
+        checks.append(check(cid, "pass" if ok else "fail",
+                            "生成物のハッシュがマニフェストと一致する" if ok
+                            else "生成物のハッシュがマニフェストと一致しない（変更された）",
+                            a.get("sha256"), digest))
+    return checks
+
+
+def cmd_verify(args):
+    manifest = read_json(args.manifest, "マニフェスト")
+    spec = read_json(args.spec, "仕様 JSON")
+    result = read_json(args.result, "検査結果 JSON")
+    if manifest.get("schema") != MANIFEST_SCHEMA:
+        raise InputError(f"マニフェストの schema が {MANIFEST_SCHEMA} でない")
+    sig_check, signature = verify_signature(args)
+    checks = [sig_check] + verify_contents(manifest, spec, result, args.artifacts_dir)
+    statuses = {c["status"] for c in checks}
+    verdict = "fail" if "fail" in statuses else "unverified" if "unverified" in statuses else "pass"
+    out = {
+        "schema": VERIFY_SCHEMA,
+        "part": manifest.get("part"),
+        "manifest_sha256": sha256_file(args.manifest)[0],
+        # 照合に使った入力ファイルそのもの（生のバイト列）の SHA-256。表示側（Atelier）は
+        # 正規化 JSON を再現せずに、検証後に入力が差し替えられていないかをこれで確かめる。
+        "inputs": {
+            "spec_file_sha256": sha256_file(args.spec)[0],
+            "result_file_sha256": sha256_file(args.result)[0],
+        },
+        "signature": signature,
+        "checks": checks,
+        "verified": verdict,
+        "identity_note": IDENTITY_NOTE,
+    }
+    text = json.dumps(out, ensure_ascii=False, sort_keys=True) + "\n"
+    if args.report:
+        try:
+            with open(args.report, "x", encoding="utf-8") as f:
+                f.write(text)
+        except FileExistsError as e:
+            raise InputError(f"レポートの出力先が既にある（上書きしない）: {args.report}") from e
+    sys.stdout.write(text)
+    return {"pass": 0, "fail": 1, "unverified": 2}[verdict]
+
+
+def add_time_flags(p):
+    p.add_argument("--clock-error")
+    p.add_argument("--time-lower")
+    p.add_argument("--time-upper")
+    p.add_argument("--time-supply")
+    p.add_argument("--forge-attest", help="forge-attest の実行ファイル")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Sumitsubo 段4: 出所証明（マニフェストの作成・署名・検証）")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("manifest", help="マニフェストを作る")
+    p.add_argument("--spec", required=True)
+    p.add_argument("--result", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--artifacts-dir")
+    p.add_argument("--python", default=os.environ.get("SUMITSUBO_PYTHON") or sys.executable)
+
+    p = sub.add_parser("sign", help="forge-attest でマニフェストに署名する")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--key", required=True)
+    p.add_argument("--trust-bundle", required=True)
+    p.add_argument("--revocations", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--source-commit", required=True)
+    p.add_argument("--source-repo", default=DEFAULT_SOURCE_REPO)
+    p.add_argument("--built-at")
+    add_time_flags(p)
+
+    p = sub.add_parser("verify", help="署名とハッシュを検証する")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--attest", required=True)
+    p.add_argument("--spec", required=True)
+    p.add_argument("--result", required=True)
+    p.add_argument("--trust-bundle", required=True)
+    p.add_argument("--revocations", required=True)
+    p.add_argument("--lock", required=True)
+    p.add_argument("--allowlist", required=True)
+    p.add_argument("--policy")
+    p.add_argument("--artifacts-dir")
+    p.add_argument("--report")
+    add_time_flags(p)
+
+    args = ap.parse_args(argv)
+    try:
+        return {"manifest": cmd_manifest, "sign": cmd_sign, "verify": cmd_verify}[args.command](args)
+    except InputError as e:
+        print(f"attest: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

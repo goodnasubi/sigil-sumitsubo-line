@@ -19,9 +19,38 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-backend.txt
+          cache-dependency-path: |
+            requirements-backend.txt
+            requirements-test.txt
       - run: cargo build --locked --manifest-path compiler/Cargo.toml
       - run: PATH="$PWD/compiler/target/debug:$PATH" sh test.sh
       - run: pip install -r requirements-backend.txt
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage2.py
       - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" python3 test_stage3.py
+      # 段4: forge-attest（出所証明）を固定コミットで取り、その SIGIL_COMMIT の処理系で
+      # ネイティブ CLI を作る。署名・検証の実装は forge-attest のものをそのまま使う。
+      - uses: actions/checkout@v4
+        with:
+          repository: goodnasubi/sigil-forge-attest
+          ref: d8672dc49f0ba27ffb3666fd3a9fe745941fc908
+          path: forge-attest
+          persist-credentials: false
+      - name: Read forge-attest pinned Sigil commit
+        id: fapin
+        run: |
+          sha=$(tr -d '[:space:]' < forge-attest/SIGIL_COMMIT)
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "forge-attest SIGIL_COMMIT is not a 40-hex commit: '$sha'" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: goodnasubi/sigil
+          ref: ${{ steps.fapin.outputs.sha }}
+          path: fa-compiler
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path fa-compiler/Cargo.toml
+      - run: cd forge-attest && ../fa-compiler/target/debug/sigil build --root sigil --raw-argv sigil/forge/cli.sigil main -o "$GITHUB_WORKSPACE/forge-attest-bin"
+      - run: pip install -r requirements-test.txt
+      - run: PATH="$PWD/compiler/target/debug:$PATH" SIGIL="$PWD/compiler/target/debug/sigil" FORGE_ATTEST="$PWD/forge-attest-bin" python3 test_stage4.py
