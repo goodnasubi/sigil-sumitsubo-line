@@ -2212,8 +2212,9 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   if ap242 >= 0 {
     let mut allowed = empty_strings();
     allowed.push("fasteners");
+    allowed.push("part_pmi");
     if node_kind(&nodes, ap242) != 6 {
-      effect_problems.push("ap242 はオブジェクトで宣言する（空、または fasteners:true）");
+      effect_problems.push("ap242 はオブジェクトで宣言する（空、または fasteners:true / part_pmi:true）");
     } else {
       check_unknown(&nodes, ap242, &allowed, "ap242", &mut effect_problems);
       let fastener_flag = field_idx(&nodes, ap242, "fasteners");
@@ -2222,6 +2223,12 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
           effect_problems.push("ap242.fasteners は true のみ指定できる（型違い・false は拒否）");
         } else if arr_items(&nodes, field_idx(&nodes, root, "fasteners")).len() == 0 {
           effect_problems.push("ap242.fasteners には fasteners の宣言が必要");
+        }
+      }
+      let part_pmi_flag = field_idx(&nodes, ap242, "part_pmi");
+      if part_pmi_flag >= 0 {
+        if node_kind(&nodes, part_pmi_flag) != 1 || !get_bool(&nodes, part_pmi_flag) {
+          effect_problems.push("ap242.part_pmi は true のみ指定できる（型違い・false は拒否）");
         }
       }
     }

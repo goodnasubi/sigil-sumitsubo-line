@@ -211,7 +211,7 @@ def catalog_ref(spec):
     return ref if isinstance(ref, dict) else None
 
 
-def generation_params(spec, resolved_catalog=None):
+def generation_params(spec, resolved_catalog=None, force_pmi=False):
     holes = []
     for h in spec.get("holes", []) or []:
         holes.append({
@@ -313,10 +313,11 @@ def generation_params(spec, resolved_catalog=None):
         "steps": steps,
         "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }
-    # 段5e: pmi 宣言がある場合だけ、宣言の写しをワーカーへ渡す。
-    # 宣言が無い仕様の生成パラメータは従来どおり（AP214）で変えない。
+    # 段5e / 段6j: pmi 宣言がある場合、またはアセンブリの ap242.part_pmi:true 指定時だけ
+    # 宣言の写しをワーカーへ渡す。宣言が無い仕様の生成パラメータは従来どおり（AP214）で変えない。
     pmi_decl = spec.get("pmi")
-    if isinstance(pmi_decl, dict):
+    if isinstance(pmi_decl, dict) or force_pmi:
+        pmi_obj = pmi_decl if isinstance(pmi_decl, dict) else {}
         params["pmi"] = {
             "dimensions": spec.get("dimensions", []) or [],
             "thickness": (spec.get("material", {}).get("thickness_mm")
@@ -330,8 +331,8 @@ def generation_params(spec, resolved_catalog=None):
                 "name": spec.get("material", {}).get("name"),
                 "density_g_cm3": density,
             },
-            "notes": pmi_decl.get("notes", []) or [],
-            "graphical": bool(pmi_decl.get("graphical", False)),
+            "notes": pmi_obj.get("notes", []) or [],
+            "graphical": bool(pmi_obj.get("graphical", False)),
         }
     return params
 
@@ -514,10 +515,13 @@ def run_assembly(args, spec, spec_path, workdir):
             return assembly_rejection(
                 "supported_shape",
                 f"{instance}: " + "；".join(problems))
+        part_pmi_ap242 = (isinstance(spec.get("ap242"), dict)
+                          and spec["ap242"].get("part_pmi") is True)
         worker_instances.append({
             "instance": instance,
             "kind": "part",
-            "params": generation_params(part_spec, resolved_catalog),
+            "params": generation_params(
+                part_spec, resolved_catalog, force_pmi=part_pmi_ap242),
             "placement": part["placement"],
         })
         instance_meta[instance] = {
