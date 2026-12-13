@@ -2,11 +2,14 @@ module judge
   targets server
   trust none
 
-// Sumitsubo 段2: 読み戻し測定値と宣言仕様の照合判定（Sigil 実装）。
+// Sumitsubo 段2・段3: 読み戻し測定値と宣言仕様の照合判定（Sigil 実装）。
 // 判定ロジックはバックエンド非依存に置く（ADR 0001 決定4）。幾何の生成と
 // 測定は別プロセスの worker.py が行い、本プログラムは仕様 JSON と測定 JSON
 // を受けて項目別 checks（pass/fail/unverified、測定値・宣言値・理由）と
-// stage2 / overall / conformance を JSON で出す（ADR 0001 決定3）。
+// stage2 / stage3 / overall / conformance を JSON で出す（ADR 0001 決定3）。
+// 段3は干渉（keepout箱との交差・最小すきま）、製造条件（最小穴径・
+// 最小フランジ・最小肉厚・曲げ半径）、DXF展開輪郭の読み戻し照合である。
+// 展開幅の期待値は worker と同じ近似式（K=0.5）で宣言から計算する。
 // 検査できない項目は unverified と明示し、合格と偽らない。
 // 測定誤差の許容幅は 1e-6 mm の固定値とし、宣言公差には紛れ込ませない
 // （公差範囲の外側に 1e-6 mm だけ足して比較する）。
@@ -862,42 +865,312 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     add_jcheck(&mut checks, "mass", "fail", "stage2", "算出した質量が宣言上限を超える", mass_measured, mass_declared);
   }
 
-  // --- 未検証の明示（段3以降・承認境界） ---
+  // --- 段3: 曲げ半径・干渉・製造条件・DXF ---
   let manufacturing = field_idx(&sn, sroot, "manufacturing");
   let rules = field_idx(&sn, manufacturing, "rules");
   let bend_idx = field_idx(&sn, rules, "bend_radius_min_mm");
-  let bend_measured = b_null(&mut b);
-  let mut bend_declared = b_null(&mut b);
-  if bend_idx >= 0 {
-    bend_declared = copy_node(&mut b, &sn, bend_idx);
+  let bend_vs_idx = field_idx(&sn, rules, "bend_radius_min_vs_thickness");
+  let bend_meas_idx = field_idx(&mn, readback, "bend_radius_mm");
+  let mut bend_measured = b_null(&mut b);
+  if has_readback && is_num(&mn, bend_meas_idx) {
+    bend_measured = b_num(&mut b, get_num(&mn, bend_meas_idx));
   }
-  if bend_idx >= 0 {
-    add_jcheck(&mut checks, "bend_radius", "unverified", "conformance", "生成モデルは曲げRを付けない（鋭角とする）ため、曲げ半径の照合は未検証", bend_measured, bend_declared);
-  } else {
+  let mut bend_declared = b_null(&mut b);
+  if rules >= 0 {
+    bend_declared = copy_node(&mut b, &sn, rules);
+  }
+  let mut bend_status = "unverified";
+  if bend_idx < 0 && bend_vs_idx < 0 {
     add_jcheck(&mut checks, "bend_radius", "unverified", "optional", "曲げ半径の下限が未宣言のため照合は未検証", bend_measured, bend_declared);
+  } else if !has_readback || !is_num(&mn, bend_meas_idx) {
+    bend_status = "fail";
+    let note = get_str(&mn, field_idx(&mn, mroot, "bend_note"));
+    let mut reason = "読み戻しから曲げ半径（x方向円筒面）を測定できていない";
+    if note != "" {
+      reason = cat3(reason, "（", cat(note, "）"));
+    }
+    add_jcheck(&mut checks, "bend_radius", "fail", "stage3", reason, bend_measured, bend_declared);
+  } else {
+    let measured_r = get_num(&mn, bend_meas_idx);
+    let mut ok = true;
+    if bend_idx >= 0 && measured_r < get_num(&sn, bend_idx) - eps() {
+      ok = false;
+    }
+    if bend_vs_idx >= 0 && thickness_decl >= 0 && measured_r < num_field(&sn, thickness_decl, "nominal") - eps() {
+      ok = false;
+    }
+    if ok {
+      bend_status = "pass";
+      add_jcheck(&mut checks, "bend_radius", "pass", "stage3", "読み戻した曲げ半径（x方向円筒面の半径）が宣言下限以上である", bend_measured, bend_declared);
+    } else {
+      bend_status = "fail";
+      add_jcheck(&mut checks, "bend_radius", "fail", "stage3", "読み戻した曲げ半径が宣言下限未満である", bend_measured, bend_declared);
+    }
   }
 
+  // 干渉: keepout箱が宣言されていれば交差体積と最小距離で照合する。
   let clearance = field_idx(&sn, sroot, "clearance");
-  let clear_measured = b_null(&mut b);
+  let keepout_box_decl = field_idx(&sn, clearance, "keepout_box_mm");
+  let keepout_meas = field_idx(&mn, readback, "keepout");
+  let mut clear_measured = b_null(&mut b);
+  if has_readback && node_kind(&mn, keepout_meas) == 6 {
+    clear_measured = copy_node(&mut b, &mn, keepout_meas);
+  }
   let mut clear_declared = b_null(&mut b);
   if clearance >= 0 {
     clear_declared = copy_node(&mut b, &sn, clearance);
   }
-  if clearance >= 0 {
-    add_jcheck(&mut checks, "interference", "unverified", "conformance", "相手形状が無いため干渉・最小すきまの照合は未検証（段3）", clear_measured, clear_declared);
-  } else {
+  if clearance < 0 {
     add_jcheck(&mut checks, "interference", "unverified", "optional", "clearance 未宣言のため干渉の照合は未検証", clear_measured, clear_declared);
+  } else if keepout_box_decl < 0 {
+    add_jcheck(&mut checks, "interference", "unverified", "conformance", "keepout箱（keepout_box_mm）が未宣言のため干渉・最小すきまの照合は未検証", clear_measured, clear_declared);
+  } else if !has_readback || node_kind(&mn, keepout_meas) != 6 {
+    add_jcheck(&mut checks, "interference", "fail", "stage3", "keepoutとの交差・距離の測定が得られていない", clear_measured, clear_declared);
+  } else {
+    let inter_vol = num_field(&mn, keepout_meas, "intersection_volume_mm3");
+    let min_dist = num_field(&mn, keepout_meas, "min_distance_mm");
+    let min_gap = num_field(&sn, clearance, "min_gap_mm");
+    // 測定に使った箱が判定仕様の宣言箱と一致するか照合する
+    // （--judge-spec で箱だけ変えた測定値の流用を合格にしない）。
+    let meas_box = field_idx(&mn, keepout_meas, "box_mm");
+    let mut box_match = node_kind(&mn, meas_box) == 6;
+    let mut axi = 0;
+    while axi < 3 {
+      if fabs(arr_num(&mn, field_idx(&mn, meas_box, "min_mm"), axi) - arr_num(&sn, field_idx(&sn, keepout_box_decl, "min_mm"), axi)) > eps() {
+        box_match = false;
+      }
+      if fabs(arr_num(&mn, field_idx(&mn, meas_box, "max_mm"), axi) - arr_num(&sn, field_idx(&sn, keepout_box_decl, "max_mm"), axi)) > eps() {
+        box_match = false;
+      }
+      axi = axi + 1;
+    }
+    if !box_match {
+      add_jcheck(&mut checks, "interference", "fail", "stage3", "干渉測定に使ったkeepout箱が判定仕様の宣言箱と一致しない", clear_measured, clear_declared);
+    } else if inter_vol > 0.000001 {
+      add_jcheck(&mut checks, "interference", "fail", "stage3", "生成物がkeepout箱と干渉している（交差体積が正）", clear_measured, clear_declared);
+    } else if min_dist < min_gap - eps() {
+      add_jcheck(&mut checks, "interference", "fail", "stage3", "keepout箱との最小距離が宣言した最小すきま未満である", clear_measured, clear_declared);
+    } else {
+      add_jcheck(&mut checks, "interference", "pass", "stage3", "生成物はkeepout箱と干渉せず、最小距離が宣言した最小すきま以上である", clear_measured, clear_declared);
+    }
   }
 
-  let rules_measured = b_null(&mut b);
+  // 製造条件: 規則ごとに宣言と実測の両面で検査する。
+  // 実測側の量: 穴径は読み戻し穴径の最小値、フランジは脚長
+  // （flange_width と height の小さい方）の読み戻し外形、肉厚は
+  // 底板・壁の板厚測定値の小さい方。
+  let hole_min_idx = field_idx(&sn, rules, "hole_diameter_min_mm");
+  let flange_min_idx = field_idx(&sn, rules, "flange_min_mm");
+  let wall_min_idx = field_idx(&sn, rules, "wall_min_mm");
+  let mut rules_measured = b_null(&mut b);
   let mut rules_declared = b_null(&mut b);
+  let mut rules_declared_hole = b_null(&mut b);
+  let mut rules_declared_flange = b_null(&mut b);
+  let mut rules_declared_wall = b_null(&mut b);
   if rules >= 0 {
     rules_declared = copy_node(&mut b, &sn, rules);
+    rules_declared_hole = copy_node(&mut b, &sn, rules);
+    rules_declared_flange = copy_node(&mut b, &sn, rules);
+    rules_declared_wall = copy_node(&mut b, &sn, rules);
   }
-  if rules >= 0 {
-    add_jcheck(&mut checks, "manufacturing_rules", "unverified", "conformance", "製造条件の本格検査は段3のため未検証", rules_measured, rules_declared);
+  let mut mfg_any_declared = false;
+  let mut mfg_any_fail = false;
+
+  let mut hole_min_measured = b_null(&mut b);
+  let mut min_meas_dia = 0.0;
+  let mut has_meas_dia = false;
+  let mut hdi = 0;
+  while hdi < m_dia.len() {
+    let v = float_at(&m_dia, hdi);
+    if !has_meas_dia || v < min_meas_dia {
+      min_meas_dia = v;
+      has_meas_dia = true;
+    }
+    hdi = hdi + 1;
+  }
+  if has_readback && has_meas_dia {
+    hole_min_measured = b_num(&mut b, min_meas_dia);
+  }
+  if hole_min_idx < 0 {
+    add_jcheck(&mut checks, "mfg_hole_diameter_min", "unverified", "optional", "最小穴径の規則が未宣言のため検査は未検証", hole_min_measured, rules_declared_hole);
   } else {
+    mfg_any_declared = true;
+    if dx.len() == 0 {
+      add_jcheck(&mut checks, "mfg_hole_diameter_min", "pass", "stage3", "穴が宣言されていないため最小穴径規則の対象が無い", hole_min_measured, rules_declared_hole);
+    } else if !has_readback || !has_meas_dia {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_hole_diameter_min", "fail", "stage3", "読み戻し穴径の測定が得られていない", hole_min_measured, rules_declared_hole);
+    } else if min_meas_dia >= get_num(&sn, hole_min_idx) - eps() {
+      add_jcheck(&mut checks, "mfg_hole_diameter_min", "pass", "stage3", "読み戻した最小穴径が製造規則の下限以上である", hole_min_measured, rules_declared_hole);
+    } else {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_hole_diameter_min", "fail", "stage3", "読み戻した最小穴径が製造規則の下限未満である", hole_min_measured, rules_declared_hole);
+    }
+  }
+
+  let mut flange_measured = b_null(&mut b);
+  let mut flange_value = 0.0;
+  if has_readback {
+    flange_value = arr_num(&mn, rb_bbox, 1);
+    if arr_num(&mn, rb_bbox, 2) < flange_value {
+      flange_value = arr_num(&mn, rb_bbox, 2);
+    }
+    flange_measured = b_num(&mut b, flange_value);
+  }
+  if flange_min_idx < 0 {
+    add_jcheck(&mut checks, "mfg_flange_min", "unverified", "optional", "最小フランジの規則が未宣言のため検査は未検証", flange_measured, rules_declared_flange);
+  } else {
+    mfg_any_declared = true;
+    if !has_readback {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_flange_min", "fail", "stage3", "読み戻し測定が無いためフランジ脚長を照合できない", flange_measured, rules_declared_flange);
+    } else if flange_value >= get_num(&sn, flange_min_idx) - eps() {
+      add_jcheck(&mut checks, "mfg_flange_min", "pass", "stage3", "読み戻したフランジ脚長（幅と高さの小さい方）が製造規則の下限以上である", flange_measured, rules_declared_flange);
+    } else {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_flange_min", "fail", "stage3", "読み戻したフランジ脚長が製造規則の下限未満である", flange_measured, rules_declared_flange);
+    }
+  }
+
+  let mut wall_measured = b_null(&mut b);
+  let mut wall_value = 0.0;
+  let mut has_wall_value = false;
+  if has_readback && is_num(&mn, thick_value_idx) {
+    wall_value = get_num(&mn, thick_value_idx);
+    has_wall_value = true;
+    let wall_idx2 = field_idx(&mn, readback, "wall_thickness_mm");
+    if is_num(&mn, wall_idx2) && get_num(&mn, wall_idx2) < wall_value {
+      wall_value = get_num(&mn, wall_idx2);
+    }
+    wall_measured = b_num(&mut b, wall_value);
+  }
+  if wall_min_idx < 0 {
+    add_jcheck(&mut checks, "mfg_wall_min", "unverified", "optional", "最小肉厚の規則が未宣言のため検査は未検証", wall_measured, rules_declared_wall);
+  } else {
+    mfg_any_declared = true;
+    if !has_wall_value {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_wall_min", "fail", "stage3", "読み戻し板厚の測定が得られていない", wall_measured, rules_declared_wall);
+    } else if wall_value >= get_num(&sn, wall_min_idx) - eps() {
+      add_jcheck(&mut checks, "mfg_wall_min", "pass", "stage3", "読み戻した最小肉厚が製造規則の下限以上である", wall_measured, rules_declared_wall);
+    } else {
+      mfg_any_fail = true;
+      add_jcheck(&mut checks, "mfg_wall_min", "fail", "stage3", "読み戻した最小肉厚が製造規則の下限未満である", wall_measured, rules_declared_wall);
+    }
+  }
+
+  if bend_idx >= 0 || bend_vs_idx >= 0 {
+    mfg_any_declared = true;
+    if bend_status == "fail" {
+      mfg_any_fail = true;
+    }
+  }
+  if !mfg_any_declared {
     add_jcheck(&mut checks, "manufacturing_rules", "unverified", "optional", "manufacturing.rules 未宣言のため製造規則の検査は未検証", rules_measured, rules_declared);
+  } else if mfg_any_fail {
+    add_jcheck(&mut checks, "manufacturing_rules", "fail", "stage3", "製造規則のいずれかに違反している（項目別検査を参照）", rules_measured, rules_declared);
+  } else {
+    add_jcheck(&mut checks, "manufacturing_rules", "pass", "stage3", "宣言された製造規則はすべて実測で満たされている", rules_measured, rules_declared);
+  }
+
+  // DXF: 宣言形式に dxf があれば展開輪郭の読み戻しを照合する。
+  let effects_decl = field_idx(&sn, sroot, "effects");
+  let writes_decl = arr_items(&sn, field_idx(&sn, effects_decl, "writes"));
+  let mut dxf_declared = false;
+  let mut wi = 0;
+  while wi < writes_decl.len() {
+    if get_str(&sn, field_idx(&sn, int_at(&writes_decl, wi), "format")) == "dxf" {
+      dxf_declared = true;
+    }
+    wi = wi + 1;
+  }
+  let dxf_meas = field_idx(&mn, mroot, "dxf_readback");
+  let mut dxf_measured = b_null(&mut b);
+  if node_kind(&mn, dxf_meas) == 6 {
+    dxf_measured = copy_node(&mut b, &mn, dxf_meas);
+  }
+  let mut dxf_declared_node = b_null(&mut b);
+  if effects_decl >= 0 {
+    dxf_declared_node = copy_node(&mut b, &sn, effects_decl);
+  }
+  if !dxf_declared {
+    add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "optional", "dxf が書き出し形式に宣言されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
+  } else if node_kind(&mn, dxf_meas) != 6 {
+    let dxf_err = get_str(&mn, field_idx(&mn, mroot, "dxf_error"));
+    if dxf_err != "" {
+      add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", cat("DXFの読み戻しに失敗した: ", dxf_err), dxf_measured, dxf_declared_node);
+    } else {
+      add_jcheck(&mut checks, "dxf_flat_pattern", "unverified", "stage3", "dxf は宣言されているが今回の実行で書き出されていないため展開輪郭の照合は未検証", dxf_measured, dxf_declared_node);
+    }
+  } else {
+    // 期待展開幅は worker と同じ近似式（K=0.5）で宣言から計算する。
+    let t_nom = num_field(&sn, thickness_decl, "nominal");
+    let mut r_nom = 0.0;
+    if bend_status != "fail" {
+      if bend_idx >= 0 {
+        r_nom = get_num(&sn, bend_idx);
+      }
+      if bend_vs_idx >= 0 && t_nom > r_nom {
+        r_nom = t_nom;
+      }
+    }
+    let mut expected_flat = dim_w.nominal + dim_h.nominal - t_nom;
+    if r_nom > 0.0 {
+      expected_flat = dim_w.nominal + dim_h.nominal - 2.0 * (r_nom + t_nom) + 1.5707963267948966 * (r_nom + 0.5 * t_nom);
+    }
+    let outline = field_idx(&mn, dxf_meas, "outline_size_mm");
+    let outline_x = arr_num(&mn, outline, 0);
+    let outline_y = arr_num(&mn, outline, 1);
+    let mut dxf_ok = fabs(outline_x - dim_l.nominal) <= 0.001 && fabs(outline_y - expected_flat) <= 0.001;
+    let circles = arr_items(&mn, field_idx(&mn, dxf_meas, "circles"));
+    if circles.len() != dx.len() {
+      dxf_ok = false;
+    }
+    let mut used_c = empty_bools();
+    let mut uci = 0;
+    while uci < circles.len() {
+      used_c.push(false);
+      uci = uci + 1;
+    }
+    let mut dxi = 0;
+    while dxi < dx.len() {
+      let tol = float_at(&d_postol, dxi) + 0.001;
+      // 未使用の円から最も近い1つだけを選ぶ（複数消費しない）。
+      let mut best_c = -1;
+      let mut best_d2 = tol * tol;
+      let mut cj2 = 0;
+      while cj2 < circles.len() {
+        if !bool_at(&used_c, cj2) {
+          let circ = int_at(&circles, cj2);
+          let center = field_idx(&mn, circ, "center_mm");
+          let ex = arr_num(&mn, center, 0) - float_at(&dx, dxi);
+          let ey = arr_num(&mn, center, 1) - float_at(&dy, dxi);
+          let d2 = ex * ex + ey * ey;
+          if d2 <= best_d2 && within_tol(num_field(&mn, circ, "diameter_mm"), float_at(&d_nom, dxi), float_at(&d_plus, dxi), float_at(&d_minus, dxi)) {
+            best_c = cj2;
+            best_d2 = d2;
+          }
+        }
+        cj2 = cj2 + 1;
+      }
+      if best_c < 0 {
+        dxf_ok = false;
+      } else {
+        let mut next_used_c = empty_bools();
+        let mut uj2 = 0;
+        while uj2 < used_c.len() {
+          next_used_c.push(bool_at(&used_c, uj2) || uj2 == best_c);
+          uj2 = uj2 + 1;
+        }
+        used_c = next_used_c;
+      }
+      dxi = dxi + 1;
+    }
+    if dxf_ok {
+      add_jcheck(&mut checks, "dxf_flat_pattern", "pass", "stage3", "DXF展開輪郭の寸法と穴中心・穴径が宣言と一致する（展開幅はK=0.5の近似式）", dxf_measured, dxf_declared_node);
+    } else {
+      add_jcheck(&mut checks, "dxf_flat_pattern", "fail", "stage3", "DXF展開輪郭の寸法または穴が宣言と一致しない", dxf_measured, dxf_declared_node);
+    }
   }
 
   let effects_idx = field_idx(&sn, sroot, "effects");
@@ -918,20 +1191,32 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut any_fail = false;
   let mut stage2_fail = false;
   let mut stage2_unverified = false;
+  let mut stage3_fail = false;
+  let mut stage3_unverified = false;
+  let mut stage3_seen = false;
   let mut overall_unverified = false;
   let mut ci = 0;
   while ci < checks.len() {
     match checks.get(ci) {
       Some(c) => {
+        if c.scope == "stage3" {
+          stage3_seen = true;
+        }
         if c.status == "fail" {
           any_fail = true;
           if c.scope == "stage2" {
             stage2_fail = true;
           }
+          if c.scope == "stage3" {
+            stage3_fail = true;
+          }
         }
         if c.status == "unverified" {
           if c.scope == "stage2" {
             stage2_unverified = true;
+          }
+          if c.scope == "stage3" {
+            stage3_unverified = true;
           }
           if c.scope != "optional" {
             overall_unverified = true;
@@ -947,6 +1232,14 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     stage2 = "fail";
   } else if stage2_unverified {
     stage2 = "unverified";
+  }
+  // 段3必須集合（干渉・製造条件・曲げ半径・DXFのうち宣言されたもの）が
+  // 1件も無い場合は、合格とは言わず未検証とする。
+  let mut stage3 = "pass";
+  if stage3_fail {
+    stage3 = "fail";
+  } else if stage3_unverified || !stage3_seen {
+    stage3 = "unverified";
   }
   let mut overall = "pass";
   if any_fail {
@@ -999,6 +1292,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     files_node = copy_node(&mut b, &mn, files_idx);
   }
   let stage2_node = b_str(&mut b, stage2);
+  let stage3_node = b_str(&mut b, stage3);
   let overall_node = b_str(&mut b, overall);
   let conformance_node = b_str(&mut b, conformance);
   let reason_node = b_str(&mut b, conformance_reason);
@@ -1009,6 +1303,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   root_fields.push(JsonField.new("files", files_node));
   root_fields.push(JsonField.new("checks", checks_node));
   root_fields.push(JsonField.new("stage2", stage2_node));
+  root_fields.push(JsonField.new("stage3", stage3_node));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   root_fields.push(JsonField.new("conformance_reason", reason_node));
@@ -1055,11 +1350,13 @@ fn simple_output(reason: String) -> Output
   items.push(check_node);
   let checks_node = b_arr(&mut b, items);
   let stage2_node = b_str(&mut b, "fail");
+  let stage3_node = b_str(&mut b, "fail");
   let overall_node = b_str(&mut b, "fail");
   let conformance_node = b_str(&mut b, "fail");
   let mut root_fields = empty_fields();
   root_fields.push(JsonField.new("checks", checks_node));
   root_fields.push(JsonField.new("stage2", stage2_node));
+  root_fields.push(JsonField.new("stage3", stage3_node));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   let root = b_obj(&mut b, root_fields);

@@ -26,21 +26,25 @@
       "diameter_mm": { "nominal": 4.5, "tol_plus": 0.1, "tol_minus": 0.1 },
       "position_tol_mm": 0.2, "edge_distance_min_mm": 6 }
   ],
-  "clearance": { "keepout_ref": "adjacent_part", "min_gap_mm": 1.0 },
+  "clearance": { "keepout_ref": "adjacent_part",
+    "keepout_box_mm": { "min_mm": [0, 0, 10], "max_mm": [80, 30, 30] },
+    "min_gap_mm": 1.0 },
   "manufacturing": {
     "process": "sheet_metal",
     "rules": {
       "bend_radius_min_mm": 3.0,
       "bend_radius_min_vs_thickness": ">= material.thickness",
       "hole_diameter_min_mm": 3.0,
-      "flange_min_mm": 10.0
+      "flange_min_mm": 10.0,
+      "wall_min_mm": 2.0
     }
   },
   "effects": {
     "reads": ["spec"],
     "writes": [
       { "format": "step", "dir": "out/" },
-      { "format": "stl", "dir": "out/" }
+      { "format": "stl", "dir": "out/" },
+      { "format": "dxf", "dir": "out/" }
     ],
     "network": "none",
     "machine_send": false
