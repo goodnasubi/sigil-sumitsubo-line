@@ -205,6 +205,27 @@ class GateEnumeration(unittest.TestCase):
                 proc = self.run_check()
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_here_string_is_not_a_heredoc(self):
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          cat <<< \"setup\"\n          python3 test_a.py\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_dash_heredoc_strips_only_tabs(self):
+        # <<- が除くのは行頭のタブだけ。スペース付きの EOF は終端ではなく本文のまま。
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          cat <<-EOF\n           EOF\n          python3 test_a.py\n          EOF\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        # タブ付きの終端は終端として扱う。
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: |\n          cat <<-EOF\n          \tEOF\n          python3 test_a.py\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])

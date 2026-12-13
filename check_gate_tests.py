@@ -178,14 +178,19 @@ def commands(script):
                     end = size if end < 0 else end
                     line = script[index:end]
                     index = min(end + 1, size)
-                    if (line.strip() if dash else line) == delimiter:
+                    if (line.lstrip("\t") if dash else line) == delimiter:
                         break
         elif char.isspace():
             end_word()
         elif char == "#" and not in_word:
             while index < size and script[index] != "\n":
                 index += 1
-        elif char == "<" and script.startswith("<", index) and not script.startswith("<<", index):
+        elif char == "<" and script.startswith("<<<", index - 1):
+            # here-string（``<<<``）は here-document ではない。3文字まとめて演算子として消費する。
+            end_word()
+            end_command()
+            index += 2
+        elif char == "<" and script.startswith("<", index):
             end_word()
             index += 1
             dash = script.startswith("-", index)
