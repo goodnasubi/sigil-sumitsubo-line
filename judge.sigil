@@ -2568,6 +2568,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
         problems.push("zone: diameter（直径公差域）の明示が必要");
       }
+      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && field_idx(&sn, tol, "zone") >= 0 {
+        problems.push("zone は位置度・同軸度専用であり、形状公差（真直度・真円度・円筒度）には宣言できない");
+      }
       let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids, &step_ids);
       if fkind == "" {
         problems.push(cat("feature が型の名前つき形状要素に無い: ", gfeature.clone()));

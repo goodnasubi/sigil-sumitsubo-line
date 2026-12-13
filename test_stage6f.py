@@ -149,6 +149,16 @@ class FormTolerances(unittest.TestCase):
         self.assertIn("円筒形状", checks["geometric_tolerance:step1_circularity"]["reason"])
         self.assertEqual(checks["geometric_tolerance:step2_cylindricity"]["status"], "pass")
 
+    def test_judge_rejects_zone_on_form_tolerance(self):
+        for zone in ("none", "diameter"):
+            with self.subTest(zone=zone):
+                judged = copy.deepcopy(self.spec)
+                self.tolerance(judged, "step2_straightness")["zone"] = zone
+                _out, checks = self.run_driver("fail", judged)
+                check = checks["geometric_tolerance:step2_straightness"]
+                self.assertEqual(check["status"], "fail")
+                self.assertIn("zone", check["reason"])
+
     def test_judge_value_mismatch_fails_pmi(self):
         judged = copy.deepcopy(self.spec)
         for tol_id, value in (("step2_straightness", 0.2), ("step1_circularity", 0.3),
