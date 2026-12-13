@@ -4513,7 +4513,6 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
       let angle = field_idx(&mn, meas, "axis_angle_deg");
       let overlap = field_idx(&mn, meas, "overlap_mm");
       let reported = field_idx(&mn, meas, "gap_mm");
-      let gap = get_num(&mn, bore) - get_num(&mn, shaft) - get_num(&mn, offset);
       let mut problem = "";
       if get_str(&sn, field_idx(&sn, decl, "a")) != get_str(&mn, field_idx(&mn, meas, "a"))
         || get_str(&sn, field_idx(&sn, hole, "instance")) != get_str(&mn, field_idx(&mn, target, "instance"))
@@ -4523,17 +4522,21 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
         problem = "締結隙間の測定対象が宣言と一致しない";
       } else if !get_bool(&mn, field_idx(&mn, meas, "hole_declared")) {
         problem = "指定中心に部品仕様の穴宣言が無い";
-      } else if !is_num(&mn, shaft) || !is_num(&mn, bore) || !is_num(&mn, offset) || !is_num(&mn, angle) || !is_num(&mn, overlap) || !is_num(&mn, reported)
-        || get_num(&mn, shaft) <= 0.0 || get_num(&mn, bore) <= 0.0 || get_num(&mn, offset) < 0.0 || fabs(gap - get_num(&mn, reported)) > eps() {
+      } else if !is_num(&mn, shaft) || !is_num(&mn, bore) || !is_num(&mn, offset) || !is_num(&mn, angle) || !is_num(&mn, overlap) || !is_num(&mn, reported) {
         problem = "軸部と穴の円筒面を一意に測定できないか隙間の測定値が不整合";
-      } else if fabs(get_num(&mn, angle)) > 0.000001 {
-        problem = "軸部と穴に傾きがある";
-      } else if get_num(&mn, overlap) <= eps() {
-        problem = "軸部と穴に軸方向の重なりが無い";
-      } else if gap < num_field(&sn, decl, "min_gap_mm") - eps() {
-        problem = "締結隙間不足（偏心を差し引いた片側距離が最小値未満）";
-      } else if gap > num_field(&sn, decl, "max_gap_mm") + eps() {
-        problem = "締結隙間過大（偏心を差し引いた片側距離が最大値超過）";
+      } else {
+        let gap = get_num(&mn, bore) - get_num(&mn, shaft) - get_num(&mn, offset);
+        if get_num(&mn, shaft) <= 0.0 || get_num(&mn, bore) <= 0.0 || get_num(&mn, offset) < 0.0 || fabs(gap - get_num(&mn, reported)) > eps() {
+          problem = "軸部と穴の円筒面を一意に測定できないか隙間の測定値が不整合";
+        } else if fabs(get_num(&mn, angle)) > 0.000001 {
+          problem = "軸部と穴に傾きがある";
+        } else if get_num(&mn, overlap) <= eps() {
+          problem = "軸部と穴に軸方向の重なりが無い";
+        } else if gap < num_field(&sn, decl, "min_gap_mm") - eps() {
+          problem = "締結隙間不足（偏心を差し引いた片側距離が最小値未満）";
+        } else if gap > num_field(&sn, decl, "max_gap_mm") + eps() {
+          problem = "締結隙間過大（偏心を差し引いた片側距離が最大値超過）";
+        }
       }
       if problem == "" {
         add_jcheck(&mut checks, check_id.clone(), "pass", "stage5c", "軸部と穴の最小片側隙間が宣言範囲内", measured_node, declared_node);

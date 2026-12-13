@@ -10,6 +10,27 @@ from pathlib import Path
 from test_stage6a import BACKEND_PYTHON, HERE, build, checks_by_id, load_example
 
 
+class WorkerGap(unittest.TestCase):
+    def test_missing_holes_key(self):
+        spec = load_example("channel_spacer_bolt_assembly.json")
+        part = {"kind": "part", "instance": "panel", "placement": spec["parts"][0]["placement"],
+                "params": {"part_type": "flat_panel", "length_mm": 40,
+                           "width_mm": 40, "thickness_mm": 2}}
+        bolt = dict(spec["fasteners"][0], kind="fastener")
+        gap = {"kind": "fastener_gap", "a": "bolt",
+               "b": {"instance": "panel", "center_mm": [15, 20]}}
+        request = {"instances": [part, bolt], "constraints": [gap],
+                   "interference": {"min_gap_mm": 0}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "request.json"
+            path.write_text(json.dumps(request))
+            proc = subprocess.run(
+                [BACKEND_PYTHON, HERE / "worker.py", "assembly", "--request", path],
+                capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+            self.assertIs(json.loads(proc.stdout)["constraints"][0]["hole_declared"], False)
+
+
 class FastenerGap(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -79,6 +100,18 @@ class FastenerGap(unittest.TestCase):
     def test_missing_hole(self):
         del self.gap["b"]
         self.reject("穴宣言", "assembly_constraints")
+
+    def test_part_without_hole_declarations(self):
+        shaft = next(p for p in load_example("flange_shaft_assembly.json")["parts"]
+                     if p["instance"] == "shaft")
+        shaft["placement"]["translation_mm"] = [200, 0, 0]
+        self.spec["parts"].append(shaft)
+        self.gap["b"]["instance"] = "shaft"
+        self.reject("穴宣言")
+
+    def test_center_within_tolerance(self):
+        self.gap["b"]["center_mm"][0] += 0.0000005
+        self.assertEqual(self.execute(True)["constraint:fit"]["status"], "pass")
 
     def test_unknown_hole(self):
         self.gap["b"]["center_mm"][0] += 0.01

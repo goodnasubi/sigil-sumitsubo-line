@@ -2049,10 +2049,12 @@ def constraint_measure(constraint, shapes, transforms, cylinders=None):
         bolt, part = constraint["a"], constraint["b"]["instance"]
         center = constraint["b"]["center_mm"]
         declared, faces = cylinders[part]
+        center_tol_mm = 1e-6
         holes = [f for f in faces if not f["outer"]
                  and abs(f["axis_direction"][2]) == 1
-                 and math.dist(f["axis_location_mm"][:2], center) <= 1e-6]
-        result["hole_declared"] = center in declared
+                 and math.dist(f["axis_location_mm"][:2], center) <= center_tol_mm]
+        result["hole_declared"] = any(
+            math.dist(xy, center) <= center_tol_mm for xy in declared)
         if len(holes) == 1:
             result.update(gap_geometry(cylinders[bolt], holes[0],
                                        transforms[bolt], transforms[part]))
@@ -2152,7 +2154,8 @@ def cmd_assembly(request_path):
             validate_params(params)
             shape = quiet(build, params)
             if name in gap_targets:
-                centers = [xy for group in params["holes"] for xy in group["centers_mm"]]
+                centers = [xy for group in (params.get("holes") or [])
+                           for xy in (group.get("centers_mm") or [])]
                 cylinders[name] = (centers, measure(shape)["cylindrical_faces"])
         elif kind == "external_step":
             step_path = inst.get("step_path")
