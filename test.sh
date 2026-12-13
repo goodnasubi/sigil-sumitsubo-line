@@ -42,6 +42,11 @@ if echo "$out" | grep -q '"status":"fail"'; then
 fi
 echo "ok: center_origin_bracket"
 
+# 関係制約を宣言していない数値下限のみ: 板厚未満でも弾かない
+out=$("$checker" examples/bend_numeric_only.json)
+echo "$out" | grep -q '"id":"manufacturing_rules","status":"pass"'
+echo "ok: bend_numeric_only"
+
 # 壊した系: 終了1で、想定 check id が fail
 expect_fail() {
   file=$1
@@ -90,6 +95,7 @@ expect_fail invalid_hole_outside.json holes
 expect_fail invalid_hole_edge_distance.json holes
 expect_fail invalid_hole_crossing_edge.json holes
 expect_fail invalid_origin_convention.json required_fields
+expect_fail invalid_vs_thickness_no_thickness.json manufacturing_rules
 # 要求効果が宣言に無い
 expect_fail mounting_bracket.json required_effects --require-write dxf
 expect_fail mounting_bracket.json required_effects --require-read material_data

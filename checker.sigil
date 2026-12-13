@@ -1432,26 +1432,31 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           }
           ki = ki + 1;
         }
+        // 関係制約は宣言された場合にだけ適用する（数値の下限だけでは課さない）。
+        let vs_idx = field_idx(&nodes, rules_idx, "bend_radius_min_vs_thickness");
+        let mut vs_declared = false;
+        if vs_idx >= 0 {
+          let vs = expect_string(&nodes, rules_idx, "bend_radius_min_vs_thickness", "manufacturing.rules", &mut type_problems);
+          if vs != ">= material.thickness" {
+            rules_problems.push(cat("bend_radius_min_vs_thickness は \">= material.thickness\" でなければならない: ", vs));
+          } else {
+            vs_declared = true;
+            if !summary.thickness.present {
+              rules_problems.push("bend_radius_min_vs_thickness を照合する板厚が無い");
+            }
+          }
+        }
         let bend_idx = field_idx(&nodes, rules_idx, "bend_radius_min_mm");
         if bend_idx >= 0 {
           if is_num(&nodes, bend_idx) {
             let bend = get_num(&nodes, bend_idx);
             if bend <= 0.0 {
               rules_problems.push("bend_radius_min_mm は正でなければならない");
-            } else if summary.thickness.present && bend < summary.thickness.nominal {
+            } else if vs_declared && summary.thickness.present && bend < summary.thickness.nominal {
               rules_problems.push("bend_radius_min_mm が板厚 nominal 未満（曲げ半径は板厚以上）");
             }
           } else {
             type_problems.push("manufacturing.rules.bend_radius_min_mm は数値でなければならない");
-          }
-        }
-        let vs_idx = field_idx(&nodes, rules_idx, "bend_radius_min_vs_thickness");
-        if vs_idx >= 0 {
-          let vs = expect_string(&nodes, rules_idx, "bend_radius_min_vs_thickness", "manufacturing.rules", &mut type_problems);
-          if vs != ">= material.thickness" {
-            rules_problems.push(cat("bend_radius_min_vs_thickness は \">= material.thickness\" でなければならない: ", vs));
-          } else if bend_idx < 0 && !summary.thickness.present {
-            rules_problems.push("bend_radius_min_vs_thickness を照合する板厚が無い");
           }
         }
         let hole_min_idx = field_idx(&nodes, rules_idx, "hole_diameter_min_mm");
