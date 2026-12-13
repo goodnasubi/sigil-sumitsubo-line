@@ -124,6 +124,35 @@ class GateEnumeration(unittest.TestCase):
         for name in ("test_a.py", "test_b.py", "test_c.py"):
             self.assertNotIn(name, proc.stderr)
 
+    def test_quoted_operator_is_not_a_separator(self):
+        # 引用符・エスケープの中の ; や && はコマンドの区切りではなく、echo の引数のまま。
+        for line in ("echo ';' python3 test_a.py", 'echo "&&" python3 test_a.py',
+                     "echo a\\; python3 test_a.py", "echo '|' python3 test_a.py"):
+            with self.subTest(line=line):
+                self.write_runs(["test_a.py"], f"      - run: {line}\n")
+                proc = self.run_check()
+                self.assertEqual(proc.returncode, 1, line)
+                self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        self.write_runs(["test_a.py"], "      - run: echo ';' && python3 test_a.py\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
+    def test_folded_block_is_joined_by_yaml_rules(self):
+        # run: > は改行を空白に折り畳むので、2行に分けても1つのコマンド（echo の引数）になる。
+        self.write_runs(
+            ["test_a.py", "test_b.py"],
+            "      - run: >\n          echo skipped\n          python3 test_a.py\n",
+            "      - run: |\n          echo skipped\n          python3 test_b.py\n")
+        proc = self.run_check()
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("列挙漏れ: test_a.py", proc.stderr)
+        self.assertNotIn("test_b.py", proc.stderr)
+        # 空行を挟めば別のコマンドになる。
+        (self.root / "test_b.py").unlink()
+        self.write_runs(
+            ["test_a.py"],
+            "      - run: >\n          echo skipped\n\n          python3 test_a.py\n")
+        self.assertEqual(self.run_check().returncode, 0)
+
     def test_real_repository_is_consistent(self):
         found = check_gate_tests.problems(HERE, HERE / ".github/workflows/gate.yml")
         self.assertEqual(found, [])

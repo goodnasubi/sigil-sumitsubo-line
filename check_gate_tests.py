@@ -11,7 +11,6 @@ workflow の ``run:`` を YAML のスカラーとして復号し、シェルの�
 import argparse
 import json
 import re
-import shlex
 import sys
 from pathlib import Path
 
@@ -19,25 +18,11 @@ HERE = Path(__file__).resolve().parent
 RUN_KEY = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 TEST_FILE = re.compile(r"^test_\w+\.py$")
-OPERATORS = set(";&|()<>")
+OPERATORS = ";&|()<>"
 
 
 def actual_tests(root):
     return sorted(path.name for path in Path(root).glob("test_*.py"))
-
-
-def strip_comment(line):
-    """シェルのコメント（引用符の外で、行頭か空白の直後の ``#``）から後ろを捨てる。"""
-    quote = None
-    for index, char in enumerate(line):
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in "\"'":
-            quote = char
-        elif char == "#" and (index == 0 or line[index - 1].isspace()):
-            return line[:index]
-    return line
 
 
 def decode_scalar(value):
@@ -66,6 +51,37 @@ def decode_scalar(value):
     return re.split(r"\s#", value, maxsplit=1)[0]
 
 
+def fold(block):
+    """``>`` の折り畳みブロックを YAML の規則で復号する。
+
+    中身の最小インデントを除き、隣り合う（空でなく、より深くもインデントされていない）行は
+    空白1つでつなぐ。空行は改行になる。より深くインデントされた行は改行を保つ。
+    """
+    indents = [len(line) - len(line.lstrip()) for line in block if line.strip()]
+    base = min(indents) if indents else 0
+    lines = [line[base:] if line.strip() else "" for line in block]
+    out = ""
+    previous = None
+    blanks = 0
+    for line in lines:
+        if line == "":
+            blanks += 1
+            continue
+        if previous is None:
+            out = line
+        else:
+            if previous[:1].isspace() or line[:1].isspace():
+                separator = "\n" * (blanks + 1)
+            elif blanks:
+                separator = "\n" * blanks
+            else:
+                separator = " "
+            out += separator + line
+        blanks = 0
+        previous = line
+    return out
+
+
 def run_scripts(text):
     """workflow から ``run:`` のシェルスクリプトを1つずつ取り出す（行頭のコメントは無視される）。"""
     lines = text.splitlines()
@@ -87,33 +103,75 @@ def run_scripts(text):
                     break
                 block.append(line)
                 index += 1
-            scripts.append("\n".join(block))
+            scripts.append(fold(block) if value.startswith(">") else "\n".join(block))
         else:
             scripts.append(decode_scalar(value))
     return scripts
 
 
-def commands(script):
-    """スクリプトを、演算子（``&&`` ``||`` ``;`` ``|`` など）で区切った単純コマンドの語の列にする。"""
-    joined = re.sub(r"\\\n", " ", script)
-    for line in joined.splitlines():
-        lexer = shlex.shlex(strip_comment(line), posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        try:
-            tokens = list(lexer)
-        except ValueError:
-            continue
-        current = []
-        for token in tokens:
-            if set(token) <= OPERATORS:
-                if current:
-                    yield current
-                current = []
+def split_words(line):
+    """1行のシェルを、引用符・エスケープを保ったまま、単純コマンドごとの語の列に分ける。
+
+    演算子（``;`` ``&`` ``|`` ``(`` ``)`` ``<`` ``>``）は引用符・エスケープの外にあるものだけが
+    コマンドの区切りで、引用符の中の ``;`` などは語の一部。``#`` は引用符の外で語の先頭にあるときだけ
+    コメントの始まり。引用符は外して語にする。
+    """
+    commands = []
+    words = []
+    word = []
+    in_word = False
+    quote = None
+    index = 0
+    while index < len(line):
+        char = line[index]
+        index += 1
+        if quote == "'":
+            if char == "'":
+                quote = None
             else:
-                current.append(token)
-        if current:
-            yield current
+                word.append(char)
+        elif quote == '"':
+            if char == '"':
+                quote = None
+            elif char == "\\" and index < len(line) and line[index] in '"\\$`':
+                word.append(line[index])
+                index += 1
+            else:
+                word.append(char)
+        elif char == "\\" and index < len(line):
+            word.append(line[index])
+            in_word = True
+            index += 1
+        elif char in "\"'":
+            quote = char
+            in_word = True
+        elif char.isspace():
+            if in_word:
+                words.append("".join(word))
+            word, in_word = [], False
+        elif char == "#" and not in_word:
+            break
+        elif char in OPERATORS:
+            if in_word:
+                words.append("".join(word))
+            word, in_word = [], False
+            if words:
+                commands.append(words)
+            words = []
+        else:
+            word.append(char)
+            in_word = True
+    if in_word:
+        words.append("".join(word))
+    if words:
+        commands.append(words)
+    return commands
+
+
+def commands(script):
+    """スクリプトを単純コマンドの語の列にする（行末の ``\\`` は次の行につなぐ）。"""
+    for line in re.sub(r"\\\n", " ", script).splitlines():
+        yield from split_words(line)
 
 
 def tests_run_by(words):
