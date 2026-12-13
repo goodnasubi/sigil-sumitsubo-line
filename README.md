@@ -7,7 +7,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
 段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復、
-段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）、段6h で線・面の輪郭度、段6i でGateの試験列挙の完全化を実装しました。設計仕様の
+段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）、段6h で線・面の輪郭度、段6i でGateの試験列挙の完全化、段6j でアセンブリ内部品のPMI書き出しと読み戻し照合を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -204,6 +204,14 @@ OCCT 8.0.1.1 で `LINE_PROFILE_TOLERANCE`（データムなし）と
 データム参照が一致しました。理論形状の参照名は独立した PMI としては書き出さず、
 `pmi_theoretical_feature:<id>` で未検証と明示します。
 
+段6j では、アセンブリ仕様に `"ap242": {"part_pmi": true}` を明示宣言した場合（`fasteners: true` 併用可）、
+`parts[]` 内の各部品の宣言寸法・板厚・穴径・段径/段長さ・データム・幾何公差・材料名と密度・検証特性（体積・重心）を
+AP242 へ書き出して読み戻し、部品インスタンスごとに宣言と照合します（`scope=stage6j`、必須検査。
+[正常例](examples/assembly_ap242_part_pmi.json)、[仕様](docs/spec-schema.md#段6j-アセンブリ内部品のpmi往復)）。
+宣言なしの `"ap242": {}` や AP214 のままでは従来どおり内部品PMIは書き出しません。
+書けない項目（注記自由文・図形PMI・密度未宣言材料・付着面未対応寸法）は未検証と明示し合格と偽りません。
+他の読み手での解釈、締結部品のPMI、傾斜度の理論角度・輪郭度の理論形状参照の独立出力は引き続き未検証です。
+
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
 `examples/mounting_bracket_geometric.json`、
 `examples/round_flange.json`、`examples/stepped_shaft.json`）で、
@@ -263,7 +271,7 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 他の読み手（NIST STEP File Analyzer等）での解釈が未検証であることは
 `scope=optional` の未検証チェックで毎回明示します（照合はOCCTの
 書き出しと読み戻しの組で行うため、同じ基盤の共通誤りが残ります）。
-アセンブリ内部品へのPMIは未検証です。
+アセンブリ内部品へのPMIは `ap242.part_pmi: true`（段6j）を宣言した場合に往復照合します（未宣言時は未検証）。
 対応範囲の実測表はADR 0006決定7にあります。
 
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
@@ -294,7 +302,8 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 - 標準締結部品の生成、ねじ山・座面の詳細やナットの六角面の検査。規格値の正しさも未検証です。
 - AP242 PMIのうち注記自由文と図形PMI（人が見る寸法線・枠）は
   書き出せません。要求した場合は未検証と表示します。他の読み手での
-  AP242 の解釈、アセンブリ内部品・締結部品のPMIも未検証です。
+  AP242 の解釈、締結部品のPMIも未検証です（アセンブリ内部品のPMIは
+  `ap242.part_pmi: true` を宣言した場合に往復照合し、未宣言時は未検証です）。
   締結部品参照・配置の往復は `ap242.fasteners:true` を宣言した場合だけ検査し、
   ねじ山・座面・六角面は書き出さず未検証と表示します。
 - `l_bracket`／`flat_panel`／`round_flange`／`stepped_shaft`／`spacer`／`u_channel` 以外の形状。
@@ -379,6 +388,8 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6h.py
 # 段6i: Gateの試験列挙の照合（実ファイルとgate.ymlの一致）とその試験
 python3 check_gate_tests.py
 python3 test_gate_enumeration.py
+# 段6j: アセンブリ内部品のPMI書き出しと読み戻し照合
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6j.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python

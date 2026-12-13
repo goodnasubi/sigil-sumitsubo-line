@@ -459,8 +459,9 @@ part mounting_bracket {
   無い場合も書いていない旨を任意の未検証で明示します。付着面対応の
   無い寸法id、密度未宣言時の材料（0で代用しません）も未検証です。
   他の読み手（NIST STEP File Analyzer等）での解釈は未検証として
-  任意の未検証チェックで明示します。アセンブリ内部品へのPMIも未検証です（アセンブリ結果の
-  `stage5e` は `unverified`）。
+  任意の未検証チェックで明示します。アセンブリ内部品へのPMIは
+  `ap242.part_pmi: true`（[段6j](#段6j-アセンブリ内部品のpmi往復)）を明示宣言した場合に
+  往復照合します（未宣言時は未検証）。
 - 正常例は `examples/mounting_bracket_pmi.json`、
   `examples/round_flange.json`、`examples/stepped_shaft.json`、壊した例は
   `examples/invalid_pmi_unknown_key.json`（未知キー）と
@@ -641,7 +642,8 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   実装上の許容差とします。以上の不一致は総合不合格です。
 - 締結部品とkeepout箱は占有検査専用です。締結部品の参照・配置は `{}` では往復せず、
   `fasteners:true`（[段6e](#段6e-締結部品のap242往復)）で任意に往復します。
-  アセンブリ内部品と締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
+  アセンブリ内部品のPMIは `part_pmi:true`（[段6j](#段6j-アセンブリ内部品のpmi往復)）で任意に往復します。
+  締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
   書き出しと読み戻しは同じOCCTを使い、他の読み手での解釈は未検証です。
   これらの限界は任意の未検証チェックで示します。
 
@@ -774,3 +776,39 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
 欠落・不一致なら `fastener_refs` も不合格です。規格値は `fastener_standard_values`
 で毎回未検証（optional）と表示します。締結部品は生成せず、六角面・ねじ山・座面詳細、
 PMI、参照・配置のSTEP往復は未検証です。
+
+## 段6j アセンブリ内部品のPMI往復
+
+`"ap242": {"part_pmi": true}` は、段6cの `ap242` 宣言にアセンブリ内部品（`parts[]`）の
+意味的PMI往復を加えます（`"ap242": {"fasteners": true, "part_pmi": true}` のように段6eと併用可）。
+値は真偽値 `true` に限り、未知キー・`false`・型違い・`effects.writes` の `step` 欠落は段1で不合格です。
+`{}` や `{"fasteners": true}` のままでは従来どおり内部品PMIは書き出さず、段6c/6eの既存結果を変えません。
+AP214のSTEPでは往復できず不合格です。正常例は [assembly_ap242_part_pmi.json](../examples/assembly_ap242_part_pmi.json) です。
+
+- 対象は `parts[]` の全部品インスタンスです（外部STEP・締結部品・keepout箱は対象外）。
+  部品仕様側に `"pmi"` キーが無くても、その部品仕様が持つ宣言寸法・板厚・穴径・段径/段長さ・
+  データム・幾何公差・材料名と密度（カタログ解決値を含む）・検証特性（体積・重心）のうち、
+  段5e〜6hで部品単体として書き出し・照合できている範囲を AP242 へ書き出して読み戻し照合します。
+- OCCT 8.0.1.1 では同一STEP内の別部品間で同名データム（例: 2部品とも `A`）が 1 件に統合される
+  実測のため、アセンブリ内部品PMIの書き出しではデータム識別子を `<instance>:<datum_id>` とし、
+  読み戻し時に付着面の所有者インスタンスと接頭辞の一致を確かめて照合します（本ツールの独自規約）。
+- 項目別の判定（`scope=stage6j`、必須検査として総合判定に反映。部品インスタンス `<instance>` ごとに識別）:
+  - `ap242_part_pmi:<instance>:dimension:<dim_id>`（宣言寸法・板厚。付着面対応無しは `unverified`）
+  - `ap242_part_pmi:<instance>:hole_diameter:<hole_id>`（穴径）
+  - `ap242_part_pmi:<instance>:step_diameter:<step_id>` / `ap242_part_pmi:<instance>:step_length:<step_id>`（段付きシャフト）
+  - `ap242_part_pmi:<instance>:datum:<datum_id>`（データムの名前・付着面）
+  - `ap242_part_pmi:<instance>:geometric_tolerance:<geo_id>`（種類・値・公差域・データム参照・付着面）
+  - `ap242_part_pmi:<instance>:item_counts`（部品ごとのPMI項目数。余剰・欠落を検出）
+  - `ap242_part_pmi:<instance>:material`（材料名と密度。密度未宣言時は `unverified` で0代用しない）
+  - `ap242_part_pmi:<instance>:validation_properties`（部品ローカル形状の体積・重心）
+  - `ap242_part_pmi_tolerance_sign`（STEPテキストの `TOLERANCE_VALUE` 符号照合）
+  - `ap242_part_pmi`（総括。欠落・余剰・所属不明・不一致があれば `fail`、書けない項目があれば `unverified`）
+- 書けない項目・未検証範囲の明示:
+  - 部品仕様に `pmi.notes`（注記自由文）または `pmi.graphical: true`（図形PMI要求）がある場合は、
+    それぞれ `ap242_part_pmi:<instance>:notes` / `ap242_part_pmi:<instance>:graphical`（`unverified`, `stage6j`）
+    となり、総合判定も `unverified` になります（合格と偽りません）。
+  - 傾斜度の理論角度（`ap242_part_pmi:<instance>:theoretical_angle:<id>`）、輪郭度の理論形状参照
+    （`ap242_part_pmi:<instance>:theoretical_feature:<id>`）、図形PMI未出力（`ap242_part_pmi_graphical`）、
+    他の読み手での解釈未検証とデータム名独自規約（`ap242_part_pmi_other_readers`）は
+    `unverified`（`optional`）で明示します。締結部品のPMIも引き続き未検証です。
+

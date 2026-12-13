@@ -980,23 +980,15 @@ def _pmi_tol_values(entry, what):
     return float(nominal), float(plus), float(minus)
 
 
-def export_step_pmi(part, path, params):
-    """AP242意味的PMI付きSTEPを書き出す。書けなかった項目を記録して返す。"""
-    from OCP.IFSelect import IFSelect_ReturnStatus
-    from OCP.Interface import Interface_Static
+def _attach_part_pmi(doc, shape_tool, dim_tool, root, part, params,
+                     datum_prefix=""):
+    """XCAFドキュメントの部品ラベルへ意味的PMI・材料・検証特性を付与する。"""
     from OCP.OCP.collections import Sequence_TDF_Label as Seq
-    from OCP.STEPCAFControl import (STEPCAFControl_Controller,
-                                    STEPCAFControl_Writer)
-    from OCP.STEPControl import STEPControl_StepModelType
-    from OCP.TCollection import (TCollection_ExtendedString,
-                                 TCollection_HAsciiString)
-    from OCP.TDocStd import TDocStd_Document
-    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.TCollection import TCollection_HAsciiString
     from OCP.XCAFDoc import (XCAFDoc_Centroid, XCAFDoc_Datum,
                              XCAFDoc_Dimension, XCAFDoc_DocumentTool,
                              XCAFDoc_GeomTolerance, XCAFDoc_Volume)
     import OCP.XCAFDimTolObjects as X
-    from OCP.XSControl import XSControl_WorkSession
     from OCP.gp import gp_Pnt
 
     pmi = params.get("pmi") or {}
@@ -1004,12 +996,6 @@ def export_step_pmi(part, path, params):
     face_map = _named_face_map(part, part_type, params.get("holes"),
                                params.get("steps"))
     unwritten = []
-
-    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
-    XCAFApp_Application.GetApplication_s().InitDocument(doc)
-    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
-    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
-    root = shape_tool.AddShape(part.wrapped, False)
     label_cache = {}
 
     def labels_for(feature):
@@ -1151,7 +1137,9 @@ def export_step_pmi(part, path, params):
                 nominal, plus, minus, label)
             written_dimensions += 1
 
-    # データム（穴グループは全穴面を持つパターンデータム）
+    # データム（穴グループは全穴面を持つパターンデータム）。
+    # アセンブリでは別部品間の同名データム（例: 両部品の A）が OCCT 8.0.1.1 で
+    # 1件に統合される実測のため、datum_prefix（"<instance>:"）で一意化する。
     datum_labels = {}
     written_datums = 0
     for position, entry in enumerate(pmi.get("datums") or [], start=1):
@@ -1169,7 +1157,7 @@ def export_step_pmi(part, path, params):
         # 穴ごとに作ると書き出しで1件に潰れる実測）。
         label = dim_tool.AddDatum()
         obj = X.XCAFDimTolObjects_DatumObject()
-        obj.SetName(TCollection_HAsciiString(str(datum_id)))
+        obj.SetName(TCollection_HAsciiString(f"{datum_prefix}{datum_id}"))
         obj.SetPosition(position)
         XCAFDoc_Datum.Set_s(label).SetObject(obj)
         seq = Seq()
@@ -1260,6 +1248,40 @@ def export_step_pmi(part, path, params):
             "id": "graphical",
             "reason": "図形PMIは書いていない（意味的PMIのみ）"})
 
+    return {
+        "schema": "AP242DIS",
+        "written_dimensions": written_dimensions,
+        "written_geometric_tolerances": written_geometric,
+        "written_datums": written_datums,
+        "material_written": material_written,
+        "validation_properties_written": True,
+        "notes_requested": len(notes),
+        "notes_written": 0,
+        "graphical_written": False,
+        "unwritten": unwritten,
+    }
+
+
+def export_step_pmi(part, path, params):
+    """AP242意味的PMI付きSTEPを書き出す。書けなかった項目を記録して返す。"""
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.Interface import Interface_Static
+    from OCP.STEPCAFControl import (STEPCAFControl_Controller,
+                                    STEPCAFControl_Writer)
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.XSControl import XSControl_WorkSession
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
+    root = shape_tool.AddShape(part.wrapped, False)
+    summary = _attach_part_pmi(doc, shape_tool, dim_tool, root, part, params)
+
     STEPCAFControl_Controller.Init_s()
     previous_schema = Interface_Static.CVal_s("write.step.schema")
     try:
@@ -1276,18 +1298,7 @@ def export_step_pmi(part, path, params):
             Interface_Static.SetCVal_s("write.step.schema", previous_schema)
     if status != IFSelect_ReturnStatus.IFSelect_RetDone:
         raise ValueError(f"AP242 STEP書き出しに失敗した: {path}")
-    return {
-        "schema": "AP242DIS",
-        "written_dimensions": written_dimensions,
-        "written_geometric_tolerances": written_geometric,
-        "written_datums": written_datums,
-        "material_written": material_written,
-        "validation_properties_written": True,
-        "notes_requested": len(notes),
-        "notes_written": 0,
-        "graphical_written": False,
-        "unwritten": unwritten,
-    }
+    return summary
 
 
 def _pmi_face_info(shape):
@@ -2199,6 +2210,318 @@ def read_fastener_components(children):
     return components
 
 
+def export_assembly_ap242_with_pmi(assembly_name, part_entries,
+                                   external_entries, fastener_entries, path):
+    """段6j。アセンブリのAP242書き出しに各部品インスタンスの意味的PMI・材料・検証特性を付与する。
+
+    OCCT 8.0.1.1 では同一STEP内の別部品間で同名データム（例: 両部品の A）が
+    1件に統合される実測のため、データム名は "<instance>:<datum_id>" で一意化する。
+    """
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.Interface import Interface_Static
+    from OCP.STEPCAFControl import (STEPCAFControl_Controller,
+                                    STEPCAFControl_Writer)
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.XSControl import XSControl_WorkSession
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
+
+    asm_label = shape_tool.NewShape()
+    TDataStd_Name.Set_s(asm_label, TCollection_ExtendedString(assembly_name))
+
+    write_summary = {}
+    for inst, label_name, local_shape, location, params in part_entries:
+        proto = shape_tool.AddShape(local_shape.wrapped, False)
+        TDataStd_Name.Set_s(proto, TCollection_ExtendedString(label_name))
+        comp = shape_tool.AddComponent(asm_label, proto, location)
+        TDataStd_Name.Set_s(comp, TCollection_ExtendedString(label_name))
+        write_summary[inst] = _attach_part_pmi(
+            doc, shape_tool, dim_tool, proto, local_shape, params,
+            datum_prefix=f"{inst}:")
+
+    for _inst, label_name, local_compound, location in (
+            list(external_entries) + list(fastener_entries)):
+        proto = shape_tool.AddShape(local_compound.wrapped, False)
+        TDataStd_Name.Set_s(proto, TCollection_ExtendedString(label_name))
+        comp = shape_tool.AddComponent(asm_label, proto, location)
+        TDataStd_Name.Set_s(comp, TCollection_ExtendedString(label_name))
+
+    shape_tool.UpdateAssemblies()
+
+    STEPCAFControl_Controller.Init_s()
+    previous = Interface_Static.CVal_s("write.step.schema")
+    try:
+        if not Interface_Static.SetCVal_s("write.step.schema", "AP242DIS"):
+            raise ValueError("AP242DIS を設定できない")
+        writer = STEPCAFControl_Writer(XSControl_WorkSession(), False)
+        writer.SetDimTolMode(True)
+        writer.SetNameMode(True)
+        writer.SetMaterialMode(True)
+        writer.SetPropsMode(True)
+        if not writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs):
+            raise ValueError("アセンブリ（内部品PMI付き）のSTEP変換に失敗")
+        if writer.Write(str(path)) != IFSelect_ReturnStatus.IFSelect_RetDone:
+            raise ValueError("アセンブリ（内部品PMI付き）のAP242書き出しに失敗")
+    finally:
+        if previous:
+            Interface_Static.SetCVal_s("write.step.schema", previous)
+    return write_summary
+
+
+def read_assembly_part_pmi(path, part_params_by_instance):
+    """段6j。アセンブリAP242 STEPから部品インスタンスごとの意味的PMI・材料・検証特性を読み戻す。"""
+    from build123d import Shape
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.OCP.collections import Sequence_TDF_Label as Seq
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import (TCollection_AsciiString,
+                                 TCollection_ExtendedString)
+    from OCP.TDataStd import TDataStd_Name, TDataStd_TreeNode
+    from OCP.TDF import TDF_AttributeIterator, TDF_Label, TDF_Tool
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import (XCAFDoc_Centroid, XCAFDoc_Datum,
+                             XCAFDoc_Dimension, XCAFDoc_DocumentTool,
+                             XCAFDoc_GeomTolerance, XCAFDoc_Material,
+                             XCAFDoc_Volume)
+
+    result = _step_text_pmi(path)
+    result["read_ok"] = False
+    result["parts"] = []
+    result["unassigned"] = {
+        "dimensions": 0, "geometric_tolerances": 0, "datums": 0}
+    result["notes_count"] = 0
+    if not str(result.get("file_schema") or "").startswith("AP242"):
+        return result
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    reader = STEPCAFControl_Reader()
+    reader.SetGDTMode(True)
+    reader.SetNameMode(True)
+    reader.SetMatMode(True)
+    reader.SetPropsMode(True)
+    ok = (reader.ReadFile(str(path)) == IFSelect_ReturnStatus.IFSelect_RetDone
+          and reader.Transfer(doc))
+    result["read_ok"] = bool(ok)
+    if not ok:
+        return result
+
+    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
+    shape_tool = dim_tool.ShapeTool()
+
+    def label_name(lbl):
+        if lbl.IsNull():
+            return ""
+        n = TDataStd_Name()
+        if lbl.FindAttribute(TDataStd_Name.GetID_s(), n):
+            return TCollection_AsciiString(n.Get()).ToCString()
+        return ""
+
+    def entry_str(lbl):
+        s = TCollection_AsciiString()
+        TDF_Tool.Entry_s(lbl, s)
+        return s.ToCString()
+
+    def decode_part_instance(name):
+        if not name.startswith("sumitsubo_") or name.startswith(FASTENER_LABEL_PREFIX):
+            return None
+        try:
+            inst, ref = json.loads(bytes.fromhex(name.removeprefix("sumitsubo_")))
+        except Exception:
+            return None
+        if ref is None:
+            return None
+        return inst
+
+    proto_to_inst = {}
+    parts_map = {}
+    seen_datums = {}
+    free = Seq()
+    shape_tool.GetFreeShapes(free)
+    for fi in range(1, free.Length() + 1):
+        comps = Seq()
+        if not shape_tool.GetComponents_s(free.Value(fi), comps, False):
+            continue
+        for ci in range(1, comps.Length() + 1):
+            comp = comps.Value(ci)
+            ref = TDF_Label()
+            if not shape_tool.GetReferredShape_s(comp, ref):
+                continue
+            inst = decode_part_instance(label_name(ref))
+            if inst is None:
+                continue
+            proto_to_inst[entry_str(ref)] = inst
+            if inst in parts_map:
+                continue
+            local_shape = Shape.cast(shape_tool.GetShape_s(ref))
+            prm = part_params_by_instance.get(inst) or {}
+            local_measured = measure(
+                local_shape,
+                part_type=prm.get("part_type"),
+                hole_groups=prm.get("holes"),
+                steps=prm.get("steps"),
+            )
+            materials = []
+            it = TDF_AttributeIterator(ref)
+            while it.More():
+                attr_node = it.Value()
+                if isinstance(attr_node, TDataStd_TreeNode) and attr_node.Father() is not None:
+                    mat_attr = XCAFDoc_Material()
+                    if attr_node.Father().Label().FindAttribute(
+                            XCAFDoc_Material.GetID_s(), mat_attr):
+                        materials.append({
+                            "name": mat_attr.GetName().ToCString(),
+                            "density_g_cm3": round(float(mat_attr.GetDensity()), 6),
+                            "density_type": mat_attr.GetDensValType().ToCString(),
+                        })
+                it.Next()
+            vp = {"volume_mm3": None, "centroid_mm": None}
+            vol_attr = XCAFDoc_Volume()
+            if ref.FindAttribute(XCAFDoc_Volume.GetID_s(), vol_attr):
+                vp["volume_mm3"] = round(float(vol_attr.Get()), 6)
+            cen_attr = XCAFDoc_Centroid()
+            if ref.FindAttribute(XCAFDoc_Centroid.GetID_s(), cen_attr):
+                pt = cen_attr.Get()
+                vp["centroid_mm"] = [
+                    round(pt.X(), 6), round(pt.Y(), 6), round(pt.Z(), 6)]
+            parts_map[inst] = {
+                "instance": inst,
+                "volume_mm3": local_measured["volume_mm3"],
+                "centroid_mm": local_measured["centroid_mm"],
+                "named_features": local_measured.get("named_features") or [],
+                "dimensions": [],
+                "geometric_tolerances": [],
+                "datums": [],
+                "materials": materials,
+                "validation_properties": vp,
+            }
+            seen_datums[inst] = set()
+
+    def owner_of(lbl):
+        e = entry_str(lbl)
+        for pe, inst in proto_to_inst.items():
+            if e == pe or e.startswith(pe + ":"):
+                return inst
+        return None
+
+    def single_owner(first, second):
+        owners = set()
+        for j in range(1, first.Length() + 1):
+            owners.add(owner_of(first.Value(j)))
+        for j in range(1, second.Length() + 1):
+            owners.add(owner_of(second.Value(j)))
+        if len(owners) == 1:
+            only = next(iter(owners))
+            if only in parts_map:
+                return only
+        return None
+
+    def strip_datum_prefix(raw_name, inst):
+        prefix = f"{inst}:"
+        if raw_name.startswith(prefix):
+            return raw_name[len(prefix):]
+        return raw_name
+
+    def ref_faces_and_owner(label):
+        first, second = Seq(), Seq()
+        dim_tool.GetRefShapeLabel_s(label, first, second)
+        owner = single_owner(first, second)
+        return (
+            owner,
+            [_pmi_face_info(shape_tool.GetShape_s(first.Value(i)))
+             for i in range(1, first.Length() + 1)],
+            [_pmi_face_info(shape_tool.GetShape_s(second.Value(i)))
+             for i in range(1, second.Length() + 1)],
+        )
+
+    dim_types = {
+        "XCAFDimTolObjects_DimensionType_Location_LinearDistance":
+            "linear_distance",
+        "XCAFDimTolObjects_DimensionType_Size_Diameter": "diameter",
+        "XCAFDimTolObjects_DimensionType_Size_Thickness": "thickness",
+    }
+    seq = Seq()
+    dim_tool.GetDimensionLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        obj = XCAFDoc_Dimension.Set_s(label).GetObject()
+        owner, first, second = ref_faces_and_owner(label)
+        if owner is None:
+            result["unassigned"]["dimensions"] += 1
+            continue
+        raw_type = obj.GetType().name
+        parts_map[owner]["dimensions"].append({
+            "type": dim_types.get(raw_type, raw_type),
+            "value_mm": round(float(obj.GetValue()), 6),
+            "tol_plus_mm": round(float(obj.GetUpperTolValue()), 6),
+            "tol_minus_mm": round(float(obj.GetLowerTolValue()), 6),
+            "first": first,
+            "second": second,
+        })
+
+    seq = Seq()
+    dim_tool.GetGeomToleranceLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        obj = XCAFDoc_GeomTolerance.Set_s(label).GetObject()
+        owner, first, _second = ref_faces_and_owner(label)
+        if owner is None:
+            result["unassigned"]["geometric_tolerances"] += 1
+            continue
+        datum_seq = Seq()
+        dim_tool.GetDatumOfTolerLabels_s(label, datum_seq)
+        datum_names = [
+            strip_datum_prefix(
+                XCAFDoc_Datum.Set_s(datum_seq.Value(j)).GetObject()
+                .GetName().ToCString(), owner)
+            for j in range(1, datum_seq.Length() + 1)]
+        raw_kind = obj.GetType().name.replace(
+            "XCAFDimTolObjects_GeomToleranceType_", "")
+        zone = obj.GetTypeOfValue().name.replace(
+            "XCAFDimTolObjects_GeomToleranceTypeValue_", "")
+        parts_map[owner]["geometric_tolerances"].append({
+            "kind": _GEOM_OCCT_TO_KIND.get(raw_kind, raw_kind),
+            "value_mm": round(float(obj.GetValue()), 6),
+            "zone": "diameter" if zone == "Diameter" else "none",
+            "datums": datum_names,
+            "target": first,
+        })
+
+    seq = Seq()
+    dim_tool.GetDatumLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        owner, first, _second = ref_faces_and_owner(label)
+        if owner is None:
+            result["unassigned"]["datums"] += 1
+            continue
+        raw_name = (XCAFDoc_Datum.Set_s(label).GetObject()
+                    .GetName().ToCString())
+        entry = {
+            "name": strip_datum_prefix(raw_name, owner),
+            "target": first,
+        }
+        key = json.dumps(entry, sort_keys=True)
+        if key in seen_datums[owner]:
+            continue
+        seen_datums[owner].add(key)
+        parts_map[owner]["datums"].append(entry)
+
+    notes_tool = XCAFDoc_DocumentTool.NotesTool_s(doc.Main())
+    result["notes_count"] = int(notes_tool.NbNotes())
+    result["parts"] = [parts_map[k] for k in sorted(parts_map)]
+    return result
+
+
 def cmd_assembly(request_path):
     req = json.loads(Path(request_path).read_text(encoding="utf-8"))
     instances = req.get("instances")
@@ -2225,6 +2548,12 @@ def cmd_assembly(request_path):
     fastener_children = []
     fastener_ap242 = (isinstance(req.get("ap242"), dict)
                       and req["ap242"].get("fasteners") is True)
+    part_pmi_ap242 = (isinstance(req.get("ap242"), dict)
+                      and req["ap242"].get("part_pmi") is True)
+    part_entries = []
+    external_entries = []
+    fastener_entries = []
+    part_params = {}
     cylinders = {}
     occupied_sizes = {}
     gap_targets = set()
@@ -2236,10 +2565,14 @@ def cmd_assembly(request_path):
         kind = inst.get("kind")
         if not isinstance(name, str) or not name or name in shapes:
             raise ValueError(f"インスタンス名が不正か重複: {name!r}")
+        local_part_shape = None
+        local_external_compound = None
         if kind == "part":
             params = inst.get("params") or {}
             validate_params(params)
             shape = quiet(build, params)
+            local_part_shape = shape
+            part_params[name] = params
             if name in gap_targets:
                 centers = [xy for group in (params.get("holes") or [])
                            for xy in (group.get("centers_mm") or [])]
@@ -2251,6 +2584,7 @@ def cmd_assembly(request_path):
             shape = quiet(import_step, str(step_path))
             if len(shape.solids()) == 0:
                 raise ValueError(f"外部STEPから形状が得られなかった: {name}")
+            local_external_compound = Compound([shape])
         elif kind == "fastener":
             # 書き出さない占有形状。配置前の局所座標で寸法を測る。
             occ = inst.get("occupied") or {}
@@ -2290,10 +2624,15 @@ def cmd_assembly(request_path):
                 ref = inst.get("reference")
                 if not isinstance(ref, dict):
                     raise ValueError(f"fastener.reference が必要: {name}")
-                child, _, _ = apply_placement(Compound([local_shape]), inst.get("placement"))
+                local_f_compound = Compound([local_shape])
+                child, _, _ = apply_placement(local_f_compound, inst.get("placement"))
                 child.label = FASTENER_LABEL_PREFIX + json.dumps(
                     [name, ref], ensure_ascii=False).encode().hex()
                 fastener_children.append(child)
+                if part_pmi_ap242:
+                    fastener_entries.append((
+                        name, child.label, Compound([local_shape]),
+                        child.wrapped.Location()))
             shapes[name] = shape
             transforms[name] = (matrix, translation)
             kinds[name] = kind
@@ -2323,6 +2662,15 @@ def cmd_assembly(request_path):
             shape.label = "sumitsubo_" + payload.encode().hex()
         else:
             shape.label = name
+        if part_pmi_ap242:
+            if kind == "part":
+                part_entries.append((
+                    name, shape.label, local_part_shape,
+                    shape.wrapped.Location(), part_params[name]))
+            elif kind == "external_step":
+                external_entries.append((
+                    name, shape.label, local_external_compound,
+                    shape.wrapped.Location()))
         shapes[name] = shape
         transforms[name] = (matrix, translation)
         kinds[name] = kind
@@ -2368,7 +2716,12 @@ def cmd_assembly(request_path):
         path = Path(o["path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         if o["format"] == "step":
-            if "ap242" in req:
+            if part_pmi_ap242:
+                result["part_pmi_write"] = quiet(
+                    export_assembly_ap242_with_pmi,
+                    req.get("name") or "assembly",
+                    part_entries, external_entries, fastener_entries, path)
+            elif "ap242" in req:
                 export_compound = compound
                 if fastener_children:
                     # 子の付け替え（親の奪取）を避け、複製を束ねる。
@@ -2406,6 +2759,9 @@ def cmd_assembly(request_path):
                     measured["components"] = read_assembly_components(base_back)
                     if fastener_ap242:
                         measured["fastener_components"] = read_fastener_components(back_fasteners)
+                    if part_pmi_ap242:
+                        measured["part_pmi"] = quiet(
+                            read_assembly_part_pmi, step_path, part_params)
                     measured["children"] = sorted(c["instance"] for c in measured["components"])
                 else:
                     measured["children"] = sorted(c.label for c in back.children)
