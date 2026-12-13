@@ -27,7 +27,7 @@ module checker
 // docs/spec-schema.md に明記する。
 // 段5e: pmi 宣言（任意項目）がある仕様だけ AP242 意味的PMIを書き出し、
 // 読み戻して judge.sigil が項目ごとに照合する（ADR 0006 決定7・
-// 未決定事項3の決定。宣言の無い仕様とアセンブリは AP214 のまま）。
+// 未決定事項3の決定。部品のpmi・アセンブリのap242がそれぞれ未宣言なら AP214 のまま）。
 // pmi.notes（注記自由文）と pmi.graphical（図形PMI）は書けないため、
 // 段1では宣言の形だけを検査し、要求された場合は判定側で未検証になる。
 
@@ -1638,6 +1638,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   top_allowed.push("external");
   top_allowed.push("keepout_boxes");
   top_allowed.push("fasteners");
+  top_allowed.push("ap242");
   top_allowed.push("interference");
   top_allowed.push("constraints");
   top_allowed.push("effects");
@@ -2196,6 +2197,18 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   finish_check(&mut checks, "required_fields", "stage1", &required_problems, "必須項目がそろっている");
   finish_check(&mut checks, "unknown_fields", "stage1", &unknown_problems, "未知の項目は無い");
   finish_check(&mut checks, "units", "stage1", &unit_problems, "単位は length=mm/angle=deg");
+  let ap242 = field_idx(&nodes, root, "ap242");
+  if ap242 >= 0 {
+    let allowed = empty_strings();
+    if node_kind(&nodes, ap242) != 6 {
+      effect_problems.push("ap242 は空オブジェクトで宣言する");
+    } else {
+      check_unknown(&nodes, ap242, &allowed, "ap242", &mut effect_problems);
+    }
+    if !contains_str(&write_formats, "step") {
+      effect_problems.push("ap242 には effects.writes の step 宣言が必要");
+    }
+  }
   finish_check(&mut checks, "assembly_parts", "stage1", &part_problems, "部品インスタンスの参照（パス・名前・版・SHA-256）と配置が宣言されている");
   finish_check(&mut checks, "assembly_external", "stage1", &external_problems, "外部STEP keepout と keepout箱の宣言に問題は無い");
   finish_check(&mut checks, "assembly_interference", "stage1", &interference_problems, "干渉規定（最小すきま・上書き・接触許可対）が宣言されている");

@@ -25,7 +25,7 @@ stepped_shaft）から部品を生成し、STEP/STL/DXF を宣言フォルダへ
      仕様に pmi 宣言がある場合だけ、寸法公差・幾何公差・データム・
      材料・検証特性を AP242 意味的PMIとして書き出し、読み戻して
      judge.sigil が項目ごとに照合する（段5e、ADR 0006 決定7・
-     未決定事項3の決定。宣言の無い仕様とアセンブリは AP214 のまま）。
+     未決定事項3の決定。部品のpmi・アセンブリのap242がそれぞれ未宣言なら AP214 のまま）。
      注記自由文と図形PMIは書けず、要求された場合は未検証になる。
 
 宣言フォルダ（effects.writes[].dir）は現在の作業ディレクトリからの
@@ -589,6 +589,12 @@ def run_assembly(args, spec, spec_path, workdir):
         "prune": not args.no_prune,
         "outputs": outputs,
     }
+    if "ap242" in spec:
+        request["ap242"] = spec["ap242"]
+        for inst in worker_instances:
+            if inst["kind"] == "part":
+                ref = instance_meta[inst["instance"]]["part_spec"]
+                inst["spec"] = {k: ref[k] for k in ("path", "name", "version", "sha256")}
     request_path = Path(workdir) / "assembly-request.json"
     request_path.write_text(json.dumps(request), encoding="utf-8")
     _, measurement = run_json(

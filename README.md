@@ -6,7 +6,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 （出所証明とレビュー画面）が完了し、段5小段5a〜5f（部品型・材料
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
-段6b でボルト軸部と穴の隙間検査を実装しました。設計仕様の
+段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -53,7 +53,7 @@ forge-attest で署名・検証できます。
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了（5a〜5f完了）** |
-| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。**6b実装済み**（締結部品の隙間検査） |
+| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。**6b実装済み**（締結部品の隙間検査）。**6c実装済み**（アセンブリのAP242往復） |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
@@ -154,6 +154,12 @@ typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束
 `overall`／`conformance` で出ます。部品単体の段2・段3適合は
 アセンブリ実行では再検証せず未検証と表示します。
 
+段6cでは [正常例](examples/assembly_ap242.json) のようにアセンブリの
+トップレベルに `"ap242": {}` を置き、`effects.writes` に `step` を宣言します。
+省略時はAP214のままです。OCCTで書き出して読み戻し、配置と製品名に
+格納した部品仕様参照を項目ごとに照合します。判定は `checks` の
+`scope=stage6c` と `overall` に出ます。詳細は [仕様](docs/spec-schema.md#段6c-アセンブリのap242往復) を参照してください。
+
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
 `examples/mounting_bracket_geometric.json`、
 `examples/round_flange.json`、`examples/stepped_shaft.json`）で、
@@ -182,7 +188,7 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 `examples/round_flange.json`、`examples/stepped_shaft.json`）で、
 部品仕様に任意項目 `pmi`（`{}` でよい。許可キーは `notes`／`graphical`
 のみ）を宣言した仕様だけ、STEPをAP242で書き出します（未決定事項3の
-決定、typesafe-ai判定。宣言なし仕様とアセンブリは従来どおりAP214で、
+決定、typesafe-ai判定。宣言なしの部品仕様は従来どおりAP214で、
 仕様に書いていない出力形式変更はしません）。`pmi` 宣言には
 `effects.writes` への `step` 宣言が必須です。ワーカーがOCPを直接使い
 （`write.step.schema=AP242DIS`、`SetDimTolMode`）、宣言寸法・板厚
@@ -213,7 +219,7 @@ ADR 0006 未決定事項6の決定、typesafe-ai判定）を検査し、ワー�
 他の読み手（NIST STEP File Analyzer等）での解釈が未検証であることは
 `scope=optional` の未検証チェックで毎回明示します（照合はOCCTの
 書き出しと読み戻しの組で行うため、同じ基盤の共通誤りが残ります）。
-アセンブリのAP242往復とアセンブリ内部品へのPMIも未検証です。
+アセンブリ内部品へのPMIは未検証です。
 対応範囲の実測表はADR 0006決定7にあります。
 
 段4は出所証明 CLI（`attest.py`）が、仕様の写し・生成パラメータ・
@@ -244,7 +250,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 - スペーサ、U字チャンネル、標準締結部品（ADR 0006 決定1で後回し）。
 - AP242 PMIのうち注記自由文と図形PMI（人が見る寸法線・枠）は
   書き出せません。要求した場合は未検証と表示します。他の読み手での
-  AP242 PMI解釈、アセンブリのAP242往復、アセンブリ内部品へのPMIも
+  AP242 の解釈、アセンブリ内部品・締結部品のPMIと締結部品参照のSTEP往復も
   未検証です。
 - `l_bracket`／`flat_panel`／`round_flange`／`stepped_shaft` 以外の形状。
   型と工法が合わない仕様（板金型は `sheet_metal`、切削型は `machining`）、
@@ -313,6 +319,8 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage5f.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6a.py
 # 段6b の締結隙間
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6b.py
+# 段6c のアセンブリAP242往復
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6c.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python
