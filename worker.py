@@ -2210,9 +2210,46 @@ def read_fastener_components(children):
     return components
 
 
+def _fastener_faces(shape, kind):
+    """局所形状から寸法ごとの付着面を求める。読み戻し時も寸法値や列挙順に依存しない。"""
+    from build123d import GeomType
+
+    planes = sorted(shape.faces().filter_by(GeomType.PLANE), key=lambda f: f.center().Z)
+    cylinders = shape.faces().filter_by(GeomType.CYLINDER)
+    if len(cylinders) != 2:
+        # 頭部径と軸径が同じ場合、融合後に境界面が残らない。
+        return {}
+    if kind == "bolt" and len(planes) == 3:
+        tip, shoulder, top = planes
+        shank, head = sorted(cylinders, key=lambda f: f.center().Z)
+        return {"head_diameter_mm": (head,), "head_height_mm": (shoulder, top),
+                "shank_diameter_mm": (shank,), "shank_length_mm": (tip, shoulder)}
+    if kind in ("nut", "washer") and len(planes) == 2:
+        inner, outer = sorted(cylinders, key=lambda f: f.radius)
+        return {"outer_diameter_mm": (outer,), "inner_diameter_mm": (inner,),
+                "thickness_mm": tuple(planes)}
+    return {}
+
+
+def _attach_fastener_pmi(shape_tool, dim_tool, proto, shape, occupied):
+    import OCP.XCAFDimTolObjects as X
+    from OCP.XCAFDoc import XCAFDoc_Dimension
+
+    for key, faces in _fastener_faces(shape, occupied["kind"]).items():
+        refs = [shape_tool.AddSubShape(proto, f.wrapped) for f in faces]
+        obj = X.XCAFDimTolObjects_DimensionObject()
+        obj.SetType(X.XCAFDimTolObjects_DimensionType_Size_Diameter if len(refs) == 1
+                    else X.XCAFDimTolObjects_DimensionType_Location_LinearDistance)
+        obj.SetValue(float(occupied[key]))
+        label = dim_tool.AddDimension()
+        XCAFDoc_Dimension.Set_s(label).SetObject(obj)
+        dim_tool.SetDimension(*refs, label)
+
+
 def export_assembly_ap242_with_pmi(assembly_name, part_entries,
-                                   external_entries, fastener_entries, path):
-    """段6j。アセンブリのAP242書き出しに各部品インスタンスの意味的PMI・材料・検証特性を付与する。
+                                   external_entries, fastener_entries, path,
+                                   fastener_pmi=None):
+    """段6j・6k。内部品の意味的PMI・材料・検証特性、締結部品の寸法PMIを宣言に応じて付与する。
 
     OCCT 8.0.1.1 では同一STEP内の別部品間で同名データム（例: 両部品の A）が
     1件に統合される実測のため、データム名は "<instance>:<datum_id>" で一意化する。
@@ -2243,16 +2280,22 @@ def export_assembly_ap242_with_pmi(assembly_name, part_entries,
         TDataStd_Name.Set_s(proto, TCollection_ExtendedString(label_name))
         comp = shape_tool.AddComponent(asm_label, proto, location)
         TDataStd_Name.Set_s(comp, TCollection_ExtendedString(label_name))
+        if params is None:
+            continue
         write_summary[inst] = _attach_part_pmi(
             doc, shape_tool, dim_tool, proto, local_shape, params,
             datum_prefix=f"{inst}:")
 
-    for _inst, label_name, local_compound, location in (
+    for inst, label_name, local_compound, location in (
             list(external_entries) + list(fastener_entries)):
         proto = shape_tool.AddShape(local_compound.wrapped, False)
         TDataStd_Name.Set_s(proto, TCollection_ExtendedString(label_name))
         comp = shape_tool.AddComponent(asm_label, proto, location)
         TDataStd_Name.Set_s(comp, TCollection_ExtendedString(label_name))
+
+        if fastener_pmi and inst in fastener_pmi:
+            _attach_fastener_pmi(shape_tool, dim_tool, proto, local_compound,
+                                 fastener_pmi[inst])
 
     shape_tool.UpdateAssemblies()
 
@@ -2276,8 +2319,8 @@ def export_assembly_ap242_with_pmi(assembly_name, part_entries,
     return write_summary
 
 
-def read_assembly_part_pmi(path, part_params_by_instance):
-    """段6j。アセンブリAP242 STEPから部品インスタンスごとの意味的PMI・材料・検証特性を読み戻す。"""
+def read_assembly_part_pmi(path, part_params_by_instance, fastener_kinds=None):
+    """段6j・6k。内部品と締結部品のPMIを所属インスタンスごとに読み戻す。"""
     from build123d import Shape
     from OCP.IFSelect import IFSelect_ReturnStatus
     from OCP.OCP.collections import Sequence_TDF_Label as Seq
@@ -2342,6 +2385,9 @@ def read_assembly_part_pmi(path, part_params_by_instance):
             return None
         return inst
 
+    fastener_faces = {}
+    if fastener_kinds:
+        result["fasteners"] = {}
     proto_to_inst = {}
     parts_map = {}
     seen_datums = {}
@@ -2356,7 +2402,19 @@ def read_assembly_part_pmi(path, part_params_by_instance):
             ref = TDF_Label()
             if not shape_tool.GetReferredShape_s(comp, ref):
                 continue
-            inst = decode_part_instance(label_name(ref))
+            name = label_name(ref)
+            if fastener_kinds and name.startswith(FASTENER_LABEL_PREFIX):
+                inst, _ = json.loads(bytes.fromhex(name.removeprefix(FASTENER_LABEL_PREFIX)))
+                if inst in fastener_kinds:
+                    proto_to_inst[entry_str(ref)] = inst
+                    shape = Shape.cast(shape_tool.GetShape_s(ref))
+                    fastener_faces[inst] = _fastener_faces(shape, fastener_kinds[inst])
+                    result["fasteners"][inst] = {}
+                continue
+            # 段6k単独では内部品に検証特性を付与していないため、属性を参照しない。
+            if part_params_by_instance is None:
+                continue
+            inst = decode_part_instance(name)
             if inst is None:
                 continue
             proto_to_inst[entry_str(ref)] = inst
@@ -2454,6 +2512,25 @@ def read_assembly_part_pmi(path, part_params_by_instance):
     for i in range(1, seq.Length() + 1):
         label = seq.Value(i)
         obj = XCAFDoc_Dimension.Set_s(label).GetObject()
+        if fastener_kinds:
+            a, b = Seq(), Seq()
+            dim_tool.GetRefShapeLabel_s(label, a, b)
+            inst = owner_of(a.Value(1)) if a.Length() == 1 else None
+            if inst in fastener_faces:
+                dims = result["fasteners"][inst]
+                refs = [shape_tool.GetShape_s(seq_ref.Value(1))
+                        for seq_ref in (a, b) if seq_ref.Length() == 1]
+                kind = dim_types.get(obj.GetType().name)
+                for key, faces in fastener_faces[inst].items():
+                    expected = "diameter" if len(faces) == 1 else "linear_distance"
+                    if (kind == expected and b.Length() == len(faces) - 1
+                            and (not b.Length() or owner_of(b.Value(1)) == inst)
+                            and all(any(r.IsSame(f.wrapped) for r in refs) for f in faces)):
+                        dims[key] = float(obj.GetValue()) if key not in dims else None
+                        break
+                else:
+                    result["unassigned"]["dimensions"] += 1
+                continue
         owner, first, second = ref_faces_and_owner(label)
         if owner is None:
             result["unassigned"]["dimensions"] += 1
@@ -2550,6 +2627,8 @@ def cmd_assembly(request_path):
                       and req["ap242"].get("fasteners") is True)
     part_pmi_ap242 = (isinstance(req.get("ap242"), dict)
                       and req["ap242"].get("part_pmi") is True)
+    fastener_pmi = (fastener_ap242 and req["ap242"].get("fastener_pmi") is True)
+    occupied_pmi = {}
     part_entries = []
     external_entries = []
     fastener_entries = []
@@ -2586,7 +2665,7 @@ def cmd_assembly(request_path):
                 raise ValueError(f"外部STEPから形状が得られなかった: {name}")
             local_external_compound = Compound([shape])
         elif kind == "fastener":
-            # 書き出さない占有形状。配置前の局所座標で寸法を測る。
+            # 配置前の局所座標で占有形状の寸法を測る。
             occ = inst.get("occupied") or {}
             if occ.get("kind") in ("nut", "washer"):
                 outer, inner, height = (occ.get(k) for k in (
@@ -2629,7 +2708,9 @@ def cmd_assembly(request_path):
                 child.label = FASTENER_LABEL_PREFIX + json.dumps(
                     [name, ref], ensure_ascii=False).encode().hex()
                 fastener_children.append(child)
-                if part_pmi_ap242:
+                if fastener_pmi:
+                    occupied_pmi[name] = occ
+                if part_pmi_ap242 or fastener_pmi:
                     fastener_entries.append((
                         name, child.label, Compound([local_shape]),
                         child.wrapped.Location()))
@@ -2662,11 +2743,11 @@ def cmd_assembly(request_path):
             shape.label = "sumitsubo_" + payload.encode().hex()
         else:
             shape.label = name
-        if part_pmi_ap242:
+        if part_pmi_ap242 or fastener_pmi:
             if kind == "part":
                 part_entries.append((
                     name, shape.label, local_part_shape,
-                    shape.wrapped.Location(), part_params[name]))
+                    shape.wrapped.Location(), part_params[name] if part_pmi_ap242 else None))
             elif kind == "external_step":
                 external_entries.append((
                     name, shape.label, local_external_compound,
@@ -2716,11 +2797,13 @@ def cmd_assembly(request_path):
         path = Path(o["path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         if o["format"] == "step":
-            if part_pmi_ap242:
-                result["part_pmi_write"] = quiet(
+            if part_pmi_ap242 or fastener_pmi:
+                summary = quiet(
                     export_assembly_ap242_with_pmi,
                     req.get("name") or "assembly",
-                    part_entries, external_entries, fastener_entries, path)
+                    part_entries, external_entries, fastener_entries, path, occupied_pmi)
+                if part_pmi_ap242:
+                    result["part_pmi_write"] = summary
             elif "ap242" in req:
                 export_compound = compound
                 if fastener_children:
@@ -2759,7 +2842,18 @@ def cmd_assembly(request_path):
                     measured["components"] = read_assembly_components(base_back)
                     if fastener_ap242:
                         measured["fastener_components"] = read_fastener_components(back_fasteners)
-                    if part_pmi_ap242:
+                    if fastener_pmi:
+                        kinds_by_name = {k: v["kind"] for k, v in occupied_pmi.items()}
+                        pmi = quiet(read_assembly_part_pmi, step_path,
+                                    part_params if part_pmi_ap242 else None, kinds_by_name)
+                        measured["fastener_pmi"] = {
+                            "read_ok": pmi["read_ok"],
+                            "unassigned": pmi["unassigned"]["dimensions"],
+                            "instances": pmi.pop("fasteners", {}),
+                        }
+                        if part_pmi_ap242:
+                            measured["part_pmi"] = pmi
+                    elif part_pmi_ap242:
                         measured["part_pmi"] = quiet(
                             read_assembly_part_pmi, step_path, part_params)
                     measured["children"] = sorted(c["instance"] for c in measured["components"])
