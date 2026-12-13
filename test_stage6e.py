@@ -187,6 +187,38 @@ sys.exit(w.main(sys.argv[2:]))
                     "ap242_fastener_translation:washer", "ap242_fastener_occupied:washer"):
             self.assertEqual(checks[key]["status"], "pass", key)
 
+    def test_invalid_shape(self):
+        """読み戻した締結部品が無効なBRepなら、寸法が一致しても不合格にする。"""
+        wrapper = self.root / "invalid_python"
+        wrapper.write_text(f"""#!/bin/sh
+exec {BACKEND_PYTHON} -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("worker", sys.argv[1])
+w = importlib.util.module_from_spec(spec)
+sys.modules["worker"] = w
+spec.loader.exec_module(w)
+orig = w.read_fastener_components
+def invalid(children):
+    comps = orig(children)
+    for c in comps:
+        if c["instance"] == "nut":
+            c["is_valid"] = False
+    return comps
+w.read_fastener_components = invalid
+sys.exit(w.main(sys.argv[2:]))
+' "$@"
+""")
+        wrapper.chmod(0o755)
+        path = self.root / "assembly.json"
+        path.write_text(json.dumps(self.spec, ensure_ascii=False))
+        proc = subprocess.run(
+            [sys.executable, HERE / "sumitsubo.py", path, "--checker", self.checker,
+             "--judge", self.judge, "--python", str(wrapper)],
+            cwd=self.root, capture_output=True, text=True)
+        checks = checks_by_id(json.loads(proc.stdout))
+        self.assert_failed(checks, "ap242_fastener_shape:nut")
+        self.assertEqual(checks["ap242_fastener_shape:bolt"]["status"], "pass")
+
     def test_missing_reference(self):
         judged = copy.deepcopy(self.spec)
         extra = copy.deepcopy(self.fastener(judged, "nut"))

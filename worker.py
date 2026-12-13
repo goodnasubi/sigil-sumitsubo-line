@@ -2183,6 +2183,7 @@ def read_fastener_components(children):
             "bbox_size_mm": measured["bbox_size_mm"],
             "bbox_min_mm": measured["bbox_min_mm"],
             "bbox_max_mm": measured["bbox_max_mm"],
+            "is_valid": measured["is_valid"],
         })
     return components
 

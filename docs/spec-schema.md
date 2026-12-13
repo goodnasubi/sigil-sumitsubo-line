@@ -662,7 +662,7 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   `ap242_fastener_occupied:<instance>`（種別・寸法・未知キー・型違い）、
   `ap242_fastener_shape:<instance>`（読み戻した実形状の体積0.01 mm³、局所座標外形0.001 mm、
   局所原点規約の座標範囲＝x・y は原点中心、z はボルトが[−軸長, 頭部高さ]・ナット/ワッシャーが[0, 厚さ]を0.001 mm、
-  ソリッド数1。形状だけが局所でずれていれば不合格）、`ap242_fastener_translation:<instance>`（各軸0.001 mm）、
+  ソリッド数1、読み戻した形状が有効（is_valid）。形状だけが局所でずれていたり無効なBRepなら不合格）、`ap242_fastener_translation:<instance>`（各軸0.001 mm）、
   `ap242_fastener_rotation:<instance>`（四元数0.000001、符号反転は許容）。
   宣言にあって読み戻しに無い締結部品、読み戻しに余分な締結部品は `ap242_fasteners` が不合格です。
 - `ap242_fastener_unwritten`（unverified, optional）は、締結部品のPMI・ねじ山・座面・

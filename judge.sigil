@@ -4113,7 +4113,7 @@ fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: 
   }
 
   // 読み戻した実形状（局所座標）の体積と外形を、宣言寸法から求めた期待値と照らす。
-  let mut shape_ok = num_field(&mn, comp, "solid_count") == 1.0;
+  let mut shape_ok = num_field(&mn, comp, "solid_count") == 1.0 && get_bool(&mn, field_idx(&mn, comp, "is_valid"));
   let mut expected_volume = 0.0;
   let mut ex = 0.0;
   let mut ez = 0.0;
@@ -4167,7 +4167,7 @@ fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: 
     add_jcheck(&mut checks, sid, "pass", "stage6e", "読み戻した実形状の体積・局所外形・局所原点規約の座標範囲が宣言寸法の占有形状と一致（体積0.01 mm3、外形・範囲0.001 mm以内）", sm, sd2);
   } else {
     all_ok = false;
-    add_jcheck(&mut checks, sid, "fail", "stage6e", "読み戻した実形状が欠落または宣言寸法の占有形状と不一致（体積・外形・局所原点規約の座標範囲・ソリッド数）", sm, sd2);
+    add_jcheck(&mut checks, sid, "fail", "stage6e", "読み戻した実形状が欠落または宣言寸法の占有形状と不一致（体積・外形・局所原点規約の座標範囲・ソリッド数・形状の有効性）", sm, sd2);
   }
 
   let placement = field_idx(&sn, decl, "placement");
