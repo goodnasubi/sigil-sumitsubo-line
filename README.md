@@ -7,7 +7,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
 段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復、
-段6d でナットとワッシャーの参照・干渉検査を実装しました。設計仕様の
+段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -54,7 +54,7 @@ forge-attest で署名・検証できます。
 | 段3 | 干渉・製造条件の検査、DXF 書き出し | **完了** |
 | 段4 | forge-attest による出所証明、Atelier での仕様・検査結果表示 | **完了** |
 | 段5 | 部品ライブラリとアセンブリ、STEP AP242 の PMI | **完了（5a〜5f完了）** |
-| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。**6b実装済み**（締結部品の隙間検査）。**6c実装済み**（アセンブリのAP242往復）。**6d実装済み**（ナット・ワッシャーの参照と干渉検査） |
+| 段6 | 部品型の追加と標準締結部品参照（ADR 0007） | **6a完了**（spacer・u_channel・標準締結部品参照）。**6b実装済み**（締結部品の隙間検査）。**6c実装済み**（アセンブリのAP242往復）。**6d実装済み**（ナット・ワッシャーの参照と干渉検査）。**6e実装済み**（締結部品参照・配置のAP242往復） |
 
 各段の完了条件の要約は ADR 0001 の決定 8 にあります。段5の小段分けは
 [ADR 0006](docs/decisions/0006-stage5-parts-library-assembly-pmi.md) 決定8にあります。
@@ -166,6 +166,13 @@ typesafe-ai判定。未宣言の場合は理由文に明示します）。拘束
 ボルトを含む全対で干渉を検査します。接触する対は `contact_allowed` に明記してください。
 出典が無い場合は `source` に「出典なし」と書きます。
 
+段6e では `"ap242": {"fasteners": true}` と宣言すると、`fasteners[]` の
+規格・呼び・出典・占有形状の種別と寸法・配置を、宣言した占有形状とともに
+AP242へ書き出して読み戻し、項目ごとに宣言と照合します
+（[正常例](examples/assembly_ap242_fasteners.json)、[仕様](docs/spec-schema.md#段6e-締結部品のap242往復)）。
+`"ap242": {}` のままでは従来どおり締結部品は書き出さず、未検証と表示します。
+規格品の生成や規格値の正しさの検証は行いません。
+
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
 `examples/mounting_bracket_geometric.json`、
 `examples/round_flange.json`、`examples/stepped_shaft.json`）で、
@@ -256,8 +263,9 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
 - 標準締結部品の生成、ねじ山・座面の詳細やナットの六角面の検査。規格値の正しさも未検証です。
 - AP242 PMIのうち注記自由文と図形PMI（人が見る寸法線・枠）は
   書き出せません。要求した場合は未検証と表示します。他の読み手での
-  AP242 の解釈、アセンブリ内部品・締結部品のPMIと締結部品参照のSTEP往復も
-  未検証です。
+  AP242 の解釈、アセンブリ内部品・締結部品のPMIも未検証です。
+  締結部品参照・配置の往復は `ap242.fasteners:true` を宣言した場合だけ検査し、
+  ねじ山・座面・六角面は書き出さず未検証と表示します。
 - `l_bracket`／`flat_panel`／`round_flange`／`stepped_shaft`／`spacer`／`u_channel` 以外の形状。
   型と工法が合わない仕様（板金型は `sheet_metal`、切削型は `machining`）、
   原点が角でない仕様（例: `examples/center_origin_bracket.json`）、
@@ -329,6 +337,8 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6b.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6c.py
 # 段6d のナット・ワッシャー参照と干渉検査
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6d.py
+# 段6e の締結部品参照・配置のAP242往復
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6e.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python
