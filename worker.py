@@ -90,12 +90,33 @@ K が解決できていないため DXF を書き出さない）。
   拘束は測定だけを行い（面接触は距離・交差体積・接触面積・法線、
   同軸は穴軸どうしの距離と角度）、合否は judge.sigil が判定する。
   keepout_box は書き出すアセンブリ形状には含めない。
+
+段5e AP242意味的PMI（params.pmi が与えられた部品仕様だけ）:
+  駆動部が仕様の宣言（寸法公差・板厚・穴径・datums・
+  geometric_tolerances・材料名/密度・注記要求）を params.pmi として渡す。
+  ワーカーは OCP を直接使い、write.step.schema=AP242DIS、
+  STEPCAFControl_Writer.SetDimTolMode(True)（材料・検証特性も）で
+  意味的PMIを書き出す。板厚はサイズ寸法でなく2面間の線形距離寸法で
+  書く（サイズ寸法は付着面が片方しか読み戻せない実測のため）。
+  許容差は tol_plus / tol_minus とも非負の大きさで渡す（負の下限を
+  渡すとファイルの lower_bound の符号が反転する実測のため、負値は
+  受け付けない）。注記自由文と図形PMIは書かない（注記は OCCT XDE
+  では STEP に書けない実測。要求は pmi_write に記録し、判定側で
+  未検証になる）。PMI宣言の無い部品とアセンブリは従来どおり AP214
+  （ADR 0006 未決定事項3の決定）。
+  読み戻しは STEPCAFControl_Reader.SetGDTMode(True) で行い、項目ごとの
+  種類・値・許容差・データム参照・付着面幾何、材料、検証特性
+  （体積・重心）、FILE_SCHEMA、STEPテキストの TOLERANCE_VALUE
+  （lower_bound / upper_bound）を pmi_readback として返す。合否判定は
+  judge.sigil が仕様と照合して行う。データムは参照ごとにラベルが
+  増えるため、名前と付着面幾何で重複をまとめる。
 """
 import argparse
 import ctypes
 import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -178,6 +199,9 @@ def validate_params(p):
     keepout = p.get("keepout_box_mm")
     if keepout is not None:
         validate_keepout_box(keepout)
+    pmi = p.get("pmi")
+    if pmi is not None and not isinstance(pmi, dict):
+        raise ValueError(f"params.pmi はオブジェクトが必要: {pmi!r}")
 
 
 def validate_keepout_box(box):
@@ -349,6 +373,7 @@ def measure(shape, keepout_box=None, part_type=None, hole_groups=None):
         "bbox_max_mm": _vec(bb.max),
         "bbox_size_mm": _vec(bb.size),
         "volume_mm3": round(float(shape.volume), 6),
+        "centroid_mm": _vec(shape.center()),
         "area_mm2": round(float(shape.area), 6),
         "face_count": len(faces),
         "solid_count": len(shape.solids()),
@@ -477,6 +502,615 @@ def _named_features(part_type, plane_faces, measured_holes, hole_groups):
     return features
 
 
+
+# --- 段5e: AP242意味的PMIの書き出しと読み戻し（ADR 0006 決定7） ---
+# 書き出しは OCP 直接（build123d export_step は GD&T を書かず AP214）。
+# 判定は judge.sigil が仕様と照合する。ここでは宣言どおりに書くことと、
+# 読み戻した項目をそのまま返すことだけを行う。
+
+# 寸法id -> 付着する名前つき形状要素の対（線形距離寸法）。
+_DIM_FEATURES = {
+    "l_bracket": {
+        "flange_length": ("end.x0", "end.x1"),
+        "flange_width": ("base.front", "wall.outer"),
+        "height": ("base.bottom", "wall.top"),
+        "thickness": ("base.bottom", "base.top"),
+    },
+    "flat_panel": {
+        "length": ("panel.edge_x0", "panel.edge_x1"),
+        "width": ("panel.edge_y0", "panel.edge_y1"),
+        "thickness": ("panel.bottom", "panel.top"),
+    },
+}
+
+_GEOM_KIND_TO_OCCT = {
+    "flatness": "Flatness",
+    "parallelism": "Parallelism",
+    "perpendicularity": "Perpendicularity",
+    "position": "Position",
+    "coaxiality": "Coaxiality",
+}
+_GEOM_OCCT_TO_KIND = {v: k for k, v in _GEOM_KIND_TO_OCCT.items()}
+
+
+def _named_face_map(part, part_type, hole_groups):
+    """名前つき形状要素 -> 実形状の面の一覧（平面は1面、穴は中心順）。
+
+    特定の仕方は _named_features（測定）とそろえる（法線の向きと座標、
+    穴は宣言中心への最近傍で未使用の円筒面）。特定できない要素は
+    一覧に入れない。
+    """
+    from build123d import GeomType
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+
+    plane_faces = []
+    cylinders = []
+    for f in part.faces():
+        gt = f.geom_type
+        if callable(gt):
+            gt = gt()
+        if gt == GeomType.PLANE:
+            try:
+                n = f.normal_at()
+            except Exception:
+                continue
+            plane_faces.append({
+                "face": f,
+                "normal": [round(float(n.X), 6), round(float(n.Y), 6),
+                           round(float(n.Z), 6)],
+                "point_mm": _vec(f.center()),
+                "area_mm2": round(float(f.area), 6),
+            })
+        elif gt == GeomType.CYLINDER:
+            cyl = BRepAdaptor_Surface(f.wrapped).Cylinder()
+            axis = cyl.Axis()
+            loc, direction = axis.Location(), axis.Direction()
+            if abs(direction.Z()) <= 0.999999:
+                continue
+            s = -loc.Z() / direction.Z()
+            cylinders.append({
+                "face": f,
+                "center_mm": [loc.X() + s * direction.X(),
+                              loc.Y() + s * direction.Y()],
+                "radius_mm": float(cyl.Radius()),
+            })
+    result = {}
+    picked = {}
+    for name, axis, sign, pick in _PLANE_FEATURES.get(part_type, []):
+        face = _pick_plane(plane_faces, axis, sign, pick)
+        if face is None:
+            continue
+        if name == "wall.top" and "base.top" in picked \
+                and picked["base.top"]["point_mm"][2] == face["point_mm"][2]:
+            continue
+        if name == "wall.inner" and "base.front" in picked \
+                and picked["base.front"]["point_mm"][1] == face["point_mm"][1]:
+            continue
+        picked[name] = face
+        result[name] = [face["face"]]
+    used = set()
+    for group in hole_groups or []:
+        gid = group.get("id")
+        if not gid:
+            continue
+        faces = []
+        for center in group.get("centers_mm", []):
+            match = None
+            match_idx = None
+            best_d2 = None
+            for idx, c in enumerate(cylinders):
+                if idx in used:
+                    continue
+                d2 = ((c["center_mm"][0] - center[0]) ** 2
+                      + (c["center_mm"][1] - center[1]) ** 2)
+                if best_d2 is None or d2 < best_d2:
+                    best_d2 = d2
+                    match = c
+                    match_idx = idx
+            if match is not None:
+                used.add(match_idx)
+                faces.append(match["face"])
+        result[f"hole:{gid}"] = faces
+    return result
+
+
+def _pmi_tol_values(entry, what):
+    """寸法宣言から (nominal, tol_plus, tol_minus) を取り、符号を確かめる。
+
+    tol_minus は非負の大きさでなければならない。負の値を XCAF へ渡すと
+    ファイルの lower_bound が正になり意味が反転する（実測）ため弾く。
+    """
+    nominal = entry.get("nominal_mm", entry.get("nominal"))
+    plus = entry.get("tol_plus_mm", entry.get("tol_plus"))
+    minus = entry.get("tol_minus_mm", entry.get("tol_minus"))
+    for label, v in (("nominal", nominal), ("tol_plus", plus),
+                     ("tol_minus", minus)):
+        if not _is_num(v):
+            raise ValueError(f"pmi {what} の {label} は数値が必要: {v!r}")
+    if plus < 0 or minus < 0:
+        raise ValueError(
+            f"pmi {what} の許容差は非負の大きさで渡す必要がある"
+            f"（tol_plus={plus!r}, tol_minus={minus!r}）")
+    return float(nominal), float(plus), float(minus)
+
+
+def export_step_pmi(part, path, params):
+    """AP242意味的PMI付きSTEPを書き出す。書けなかった項目を記録して返す。"""
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.Interface import Interface_Static
+    from OCP.OCP.collections import Sequence_TDF_Label as Seq
+    from OCP.STEPCAFControl import (STEPCAFControl_Controller,
+                                    STEPCAFControl_Writer)
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.TCollection import (TCollection_ExtendedString,
+                                 TCollection_HAsciiString)
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import (XCAFDoc_Centroid, XCAFDoc_Datum,
+                             XCAFDoc_Dimension, XCAFDoc_DocumentTool,
+                             XCAFDoc_GeomTolerance, XCAFDoc_Volume)
+    import OCP.XCAFDimTolObjects as X
+    from OCP.XSControl import XSControl_WorkSession
+    from OCP.gp import gp_Pnt
+
+    pmi = params.get("pmi") or {}
+    part_type = params.get("part_type")
+    face_map = _named_face_map(part, part_type, params.get("holes"))
+    unwritten = []
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
+    root = shape_tool.AddShape(part.wrapped, False)
+    label_cache = {}
+
+    def labels_for(feature):
+        if feature not in label_cache:
+            label_cache[feature] = [
+                shape_tool.AddSubShape(root, f.wrapped)
+                for f in face_map.get(feature, [])]
+        return label_cache[feature]
+
+    def add_dimension(kind, value, plus, minus, first, second=None):
+        label = dim_tool.AddDimension()
+        obj = X.XCAFDimTolObjects_DimensionObject()
+        obj.SetType(kind)
+        obj.SetValue(value)
+        # 許容差は上下とも非負の大きさで渡す。書き出し時に下限へ
+        # 負の lower_bound が書かれる（CAx-IF 推奨実践どおり）。
+        obj.SetUpperTolValue(plus)
+        obj.SetLowerTolValue(minus)
+        XCAFDoc_Dimension.Set_s(label).SetObject(obj)
+        if second is None:
+            dim_tool.SetDimension(first, label)
+        else:
+            dim_tool.SetDimension(first, second, label)
+
+    written_dimensions = 0
+    dim_features = _DIM_FEATURES.get(part_type, {})
+    dimensions = list(pmi.get("dimensions") or [])
+    if pmi.get("thickness") is not None:
+        thickness = dict(pmi["thickness"])
+        thickness.setdefault("id", "thickness")
+        dimensions.append(thickness)
+    for entry in dimensions:
+        dim_id = entry.get("id")
+        pair = dim_features.get(dim_id)
+        if pair is None:
+            unwritten.append({
+                "id": f"dimension:{dim_id}",
+                "reason": "付着面の対応が無い寸法idのためPMIに書いていない"})
+            continue
+        first = labels_for(pair[0])
+        second = labels_for(pair[1])
+        if len(first) != 1 or len(second) != 1:
+            unwritten.append({
+                "id": f"dimension:{dim_id}",
+                "reason": f"付着面 {pair[0]} / {pair[1]} を特定できない"})
+            continue
+        nominal, plus, minus = _pmi_tol_values(entry, f"寸法 {dim_id}")
+        add_dimension(
+            X.XCAFDimTolObjects_DimensionType_Location_LinearDistance,
+            nominal, plus, minus, first[0], second[0])
+        written_dimensions += 1
+
+    for group in pmi.get("holes") or []:
+        gid = group.get("id")
+        faces = labels_for(f"hole:{gid}")
+        centers = group.get("centers_mm") or []
+        if len(faces) != len(centers):
+            unwritten.append({
+                "id": f"hole_diameter:{gid}",
+                "reason": "穴の円筒面を宣言中心数だけ特定できない"})
+            continue
+        nominal, plus, minus = _pmi_tol_values(
+            group.get("diameter_mm") or {}, f"穴径 {gid}")
+        for label in faces:
+            add_dimension(
+                X.XCAFDimTolObjects_DimensionType_Size_Diameter,
+                nominal, plus, minus, label)
+            written_dimensions += 1
+
+    # データム（穴グループは全穴面を持つパターンデータム）
+    datum_labels = {}
+    written_datums = 0
+    for position, entry in enumerate(pmi.get("datums") or [], start=1):
+        datum_id = entry.get("id")
+        feature = entry.get("feature")
+        faces = labels_for(feature)
+        if not faces:
+            unwritten.append({
+                "id": f"datum:{datum_id}",
+                "reason": f"付着面 {feature} を特定できない"})
+            datum_labels[datum_id] = []
+            continue
+        # データム宣言1件につきラベル1件。穴グループは全穴面を
+        # 付着先に持つパターンデータムとして書く（同じ名前のラベルを
+        # 穴ごとに作ると書き出しで1件に潰れる実測）。
+        label = dim_tool.AddDatum()
+        obj = X.XCAFDimTolObjects_DatumObject()
+        obj.SetName(TCollection_HAsciiString(str(datum_id)))
+        obj.SetPosition(position)
+        XCAFDoc_Datum.Set_s(label).SetObject(obj)
+        seq = Seq()
+        for face_label in faces:
+            seq.Append(face_label)
+        dim_tool.SetDatum(seq, label)
+        written_datums += 1
+        datum_labels[datum_id] = [label]
+
+    written_geometric = 0
+    for entry in pmi.get("geometric_tolerances") or []:
+        gid = entry.get("id")
+        kind = entry.get("kind")
+        occt_kind = _GEOM_KIND_TO_OCCT.get(kind)
+        feature = entry.get("feature")
+        faces = labels_for(feature)
+        if occt_kind is None:
+            unwritten.append({
+                "id": f"geometric_tolerance:{gid}",
+                "reason": f"未対応の幾何公差の種類: {kind}"})
+            continue
+        if not faces:
+            unwritten.append({
+                "id": f"geometric_tolerance:{gid}",
+                "reason": f"付着面 {feature} を特定できない"})
+            continue
+        value = entry.get("value_mm")
+        if not _is_num(value) or value <= 0:
+            raise ValueError(f"pmi 幾何公差 {gid} の value_mm は正の数値が必要")
+        for index, face_label in enumerate(faces):
+            label = dim_tool.AddGeomTolerance()
+            obj = X.XCAFDimTolObjects_GeomToleranceObject()
+            obj.SetType(getattr(
+                X, f"XCAFDimTolObjects_GeomToleranceType_{occt_kind}"))
+            obj.SetValue(float(value))
+            obj.SetTypeOfValue(
+                X.XCAFDimTolObjects_GeomToleranceTypeValue_Diameter
+                if entry.get("zone") == "diameter"
+                else X.XCAFDimTolObjects_GeomToleranceTypeValue_None)
+            XCAFDoc_GeomTolerance.Set_s(label).SetObject(obj)
+            dim_tool.SetGeomTolerance(face_label, label)
+            for ref in entry.get("datums") or []:
+                refs = datum_labels.get(ref) or []
+                if not refs:
+                    unwritten.append({
+                        "id": f"geometric_tolerance:{gid}",
+                        "reason": f"データム {ref} が書けていない"})
+                    continue
+                # 穴どうしの同軸度など、付着先とデータムの個数がそろう
+                # 場合は同じ順番のデータムを参照する。
+                chosen = refs[index] if index < len(refs) else refs[0]
+                dim_tool.SetDatumToGeomTol(chosen, label)
+            written_geometric += 1
+
+    # 材料（名前と密度。密度が未宣言なら書かない。0で代用しない）
+    material = pmi.get("material") or {}
+    material_written = False
+    if material.get("name") and _is_num(material.get("density_g_cm3")):
+        material_tool = XCAFDoc_DocumentTool.MaterialTool_s(doc.Main())
+        material_tool.SetMaterial(
+            root,
+            TCollection_HAsciiString(str(material["name"])),
+            TCollection_HAsciiString("sheet"),
+            float(material["density_g_cm3"]),
+            TCollection_HAsciiString("density"),
+            TCollection_HAsciiString("POSITIVE_RATIO_MEASURE"))
+        material_written = True
+    elif material.get("name"):
+        unwritten.append({
+            "id": "material",
+            "reason": "密度が未宣言のため材料名・密度をPMIに書いていない"})
+
+    # 検証特性（体積・重心。生成時の測定値を書く）
+    XCAFDoc_Volume.Set_s(root, float(part.volume))
+    center = part.center()
+    XCAFDoc_Centroid.Set_s(root, gp_Pnt(float(center.X), float(center.Y),
+                                        float(center.Z)))
+
+    notes = pmi.get("notes") or []
+    if notes:
+        unwritten.append({
+            "id": "notes",
+            "reason": "注記自由文はOCCT XDEではSTEPに書けないため書いていない"})
+    if pmi.get("graphical"):
+        unwritten.append({
+            "id": "graphical",
+            "reason": "図形PMIは書いていない（意味的PMIのみ）"})
+
+    STEPCAFControl_Controller.Init_s()
+    previous_schema = Interface_Static.CVal_s("write.step.schema")
+    try:
+        Interface_Static.SetCVal_s("write.step.schema", "AP242DIS")
+        writer = STEPCAFControl_Writer(XSControl_WorkSession(), False)
+        writer.SetDimTolMode(True)
+        writer.SetNameMode(True)
+        writer.SetMaterialMode(True)
+        writer.SetPropsMode(True)
+        writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs)
+        status = writer.Write(str(path))
+    finally:
+        if previous_schema:
+            Interface_Static.SetCVal_s("write.step.schema", previous_schema)
+    if status != IFSelect_ReturnStatus.IFSelect_RetDone:
+        raise ValueError(f"AP242 STEP書き出しに失敗した: {path}")
+    return {
+        "schema": "AP242DIS",
+        "written_dimensions": written_dimensions,
+        "written_geometric_tolerances": written_geometric,
+        "written_datums": written_datums,
+        "material_written": material_written,
+        "validation_properties_written": True,
+        "notes_requested": len(notes),
+        "notes_written": 0,
+        "graphical_written": False,
+        "unwritten": unwritten,
+    }
+
+
+def _pmi_face_info(shape):
+    """PMI付着面の幾何（平面は法線と面上の点、円筒は半径と軸）。"""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+    from OCP.TopoDS import TopoDS
+
+    try:
+        face = TopoDS.Face(shape)
+    except Exception:
+        return {"kind": "other"}
+    props = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, props)
+    area = round(float(props.Mass()), 6)
+    adaptor = BRepAdaptor_Surface(face)
+    if adaptor.GetType() == GeomAbs_Plane:
+        plane = adaptor.Plane()
+        normal = plane.Axis().Direction()
+        point = plane.Location()
+        return {
+            "kind": "plane",
+            "normal": [round(normal.X(), 6), round(normal.Y(), 6),
+                       round(normal.Z(), 6)],
+            "point_mm": [round(point.X(), 6), round(point.Y(), 6),
+                         round(point.Z(), 6)],
+            "area_mm2": area,
+        }
+    if adaptor.GetType() == GeomAbs_Cylinder:
+        cyl = adaptor.Cylinder()
+        axis = cyl.Axis()
+        loc, direction = axis.Location(), axis.Direction()
+        center = None
+        if abs(direction.Z()) > 0.999999:
+            s = -loc.Z() / direction.Z()
+            center = [round(loc.X() + s * direction.X(), 6),
+                      round(loc.Y() + s * direction.Y(), 6)]
+        return {
+            "kind": "cylinder",
+            "radius_mm": round(float(cyl.Radius()), 6),
+            "diameter_mm": round(float(cyl.Radius()) * 2.0, 6),
+            "axis_location_mm": [round(loc.X(), 6), round(loc.Y(), 6),
+                                 round(loc.Z(), 6)],
+            "axis_direction": [round(direction.X(), 6),
+                               round(direction.Y(), 6),
+                               round(direction.Z(), 6)],
+            "center_mm": center,
+            "area_mm2": area,
+        }
+    return {"kind": "other", "area_mm2": area}
+
+
+def _step_text_pmi(path):
+    """STEPテキストから FILE_SCHEMA と TOLERANCE_VALUE を別経路で読む。
+
+    許容差の符号は OCCT 読み戻しでは落ちるため、テキストの
+    lower_bound / upper_bound をそのまま返す（判定は judge.sigil）。
+    """
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    schema = None
+    match = re.search(r"FILE_SCHEMA\(\(\s*'([^']+)'", text)
+    if match:
+        schema = match.group(1).strip()
+    measures = {}
+    for m in re.finditer(
+            r"#(\d+)\s*=\s*MEASURE_WITH_UNIT\(\s*(-?[\d.]+(?:[Ee][+-]?\d+)?)\s*,",
+            text):
+        measures[int(m.group(1))] = float(m.group(2))
+    tolerance_values = []
+    for m in re.finditer(r"TOLERANCE_VALUE\(#(\d+),#(\d+)\)", text):
+        lower_id, upper_id = int(m.group(1)), int(m.group(2))
+        tolerance_values.append({
+            "lower_bound": measures.get(lower_id),
+            "upper_bound": measures.get(upper_id),
+        })
+    return {
+        "file_schema": schema,
+        "tolerance_values_text": tolerance_values,
+        "graphical_counts": {
+            "DRAUGHTING_MODEL": text.count("DRAUGHTING_MODEL"),
+            "TESSELLATED_ANNOTATION_OCCURRENCE":
+                text.count("TESSELLATED_ANNOTATION_OCCURRENCE"),
+        },
+    }
+
+
+def read_pmi(path):
+    """STEPの意味的PMIを GDT モードで読み戻し、項目をそのまま返す。"""
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.OCP.collections import Sequence_TDF_Label as Seq
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import (XCAFDoc_Centroid, XCAFDoc_Datum,
+                             XCAFDoc_Dimension, XCAFDoc_DocumentTool,
+                             XCAFDoc_GeomTolerance, XCAFDoc_Material,
+                             XCAFDoc_Volume)
+
+    result = _step_text_pmi(path)
+    if not str(result.get("file_schema") or "").startswith("AP242"):
+        # AP214等ではGDTモード読み戻しを行わない（PMIが無く、OCCTの
+        # 読み戻しが落ちる実測がある）。スキーマはテキストで返し、
+        # pmi宣言仕様では判定側が pmi_schema 不合格にする。
+        result["read_ok"] = False
+        result["dimensions"] = []
+        result["geometric_tolerances"] = []
+        result["datums"] = []
+        result["materials"] = []
+        result["validation_properties"] = {
+            "volume_mm3": None, "centroid_mm": None}
+        result["notes_count"] = 0
+        return result
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    XCAFApp_Application.GetApplication_s().InitDocument(doc)
+    reader = STEPCAFControl_Reader()
+    reader.SetGDTMode(True)
+    reader.SetNameMode(True)
+    reader.SetMatMode(True)
+    reader.SetPropsMode(True)
+    ok = reader.ReadFile(str(path)) == IFSelect_ReturnStatus.IFSelect_RetDone \
+        and reader.Transfer(doc)
+    result["read_ok"] = bool(ok)
+    result["dimensions"] = []
+    result["geometric_tolerances"] = []
+    result["datums"] = []
+    result["materials"] = []
+    result["validation_properties"] = {
+        "volume_mm3": None, "centroid_mm": None}
+    result["notes_count"] = 0
+    if not ok:
+        return result
+
+    dim_tool = XCAFDoc_DocumentTool.DimTolTool_s(doc.Main())
+    shape_tool = dim_tool.ShapeTool()
+
+    def ref_faces(label):
+        first, second = Seq(), Seq()
+        dim_tool.GetRefShapeLabel_s(label, first, second)
+        return (
+            [_pmi_face_info(shape_tool.GetShape_s(first.Value(i)))
+             for i in range(1, first.Length() + 1)],
+            [_pmi_face_info(shape_tool.GetShape_s(second.Value(i)))
+             for i in range(1, second.Length() + 1)],
+        )
+
+    dim_types = {
+        "XCAFDimTolObjects_DimensionType_Location_LinearDistance":
+            "linear_distance",
+        "XCAFDimTolObjects_DimensionType_Size_Diameter": "diameter",
+        "XCAFDimTolObjects_DimensionType_Size_Thickness": "thickness",
+    }
+    seq = Seq()
+    dim_tool.GetDimensionLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        obj = XCAFDoc_Dimension.Set_s(label).GetObject()
+        first, second = ref_faces(label)
+        raw_type = obj.GetType().name
+        result["dimensions"].append({
+            "type": dim_types.get(raw_type, raw_type),
+            "value_mm": round(float(obj.GetValue()), 6),
+            "tol_plus_mm": round(float(obj.GetUpperTolValue()), 6),
+            "tol_minus_mm": round(float(obj.GetLowerTolValue()), 6),
+            "first": first,
+            "second": second,
+        })
+
+    seq = Seq()
+    dim_tool.GetGeomToleranceLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        obj = XCAFDoc_GeomTolerance.Set_s(label).GetObject()
+        first, _second = ref_faces(label)
+        datum_seq = Seq()
+        dim_tool.GetDatumOfTolerLabels_s(label, datum_seq)
+        datum_names = [
+            XCAFDoc_Datum.Set_s(datum_seq.Value(j)).GetObject()
+            .GetName().ToCString()
+            for j in range(1, datum_seq.Length() + 1)]
+        raw_kind = obj.GetType().name.replace(
+            "XCAFDimTolObjects_GeomToleranceType_", "")
+        zone = obj.GetTypeOfValue().name.replace(
+            "XCAFDimTolObjects_GeomToleranceTypeValue_", "")
+        result["geometric_tolerances"].append({
+            "kind": _GEOM_OCCT_TO_KIND.get(raw_kind, raw_kind),
+            "value_mm": round(float(obj.GetValue()), 6),
+            "zone": "diameter" if zone == "Diameter" else "none",
+            "datums": datum_names,
+            "target": first,
+        })
+
+    # データムは参照ごとにラベルが増えるため、名前と付着面でまとめる。
+    seen_datums = set()
+    seq = Seq()
+    dim_tool.GetDatumLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        label = seq.Value(i)
+        first, _second = ref_faces(label)
+        entry = {
+            "name": XCAFDoc_Datum.Set_s(label).GetObject()
+            .GetName().ToCString(),
+            "target": first,
+        }
+        key = json.dumps(entry, sort_keys=True)
+        if key in seen_datums:
+            continue
+        seen_datums.add(key)
+        result["datums"].append(entry)
+
+    material_tool = XCAFDoc_DocumentTool.MaterialTool_s(doc.Main())
+    seq = Seq()
+    material_tool.GetMaterialLabels(seq)
+    for i in range(1, seq.Length() + 1):
+        attr = XCAFDoc_Material()
+        if seq.Value(i).FindAttribute(XCAFDoc_Material.GetID_s(), attr):
+            result["materials"].append({
+                "name": attr.GetName().ToCString(),
+                "density_g_cm3": round(float(attr.GetDensity()), 6),
+                "density_type": attr.GetDensValType().ToCString(),
+            })
+
+    free_shapes = Seq()
+    shape_tool.GetFreeShapes(free_shapes)
+    for i in range(1, free_shapes.Length() + 1):
+        label = free_shapes.Value(i)
+        volume = XCAFDoc_Volume()
+        if label.FindAttribute(XCAFDoc_Volume.GetID_s(), volume):
+            result["validation_properties"]["volume_mm3"] = round(
+                float(volume.Get()), 6)
+        centroid = XCAFDoc_Centroid()
+        if label.FindAttribute(XCAFDoc_Centroid.GetID_s(), centroid):
+            point = centroid.Get()
+            result["validation_properties"]["centroid_mm"] = [
+                round(point.X(), 6), round(point.Y(), 6),
+                round(point.Z(), 6)]
+
+    notes_tool = XCAFDoc_DocumentTool.NotesTool_s(doc.Main())
+    result["notes_count"] = int(notes_tool.NbNotes())
+    return result
+
+
 def flat_pattern(p):
     """展開寸法と曲げ線位置（docstring の近似式）。"""
     if p.get("part_type", "l_bracket") == "flat_panel":
@@ -584,6 +1218,9 @@ def cmd_generate(request_path):
         "readback_error": None,
         "dxf_readback": None,
         "dxf_error": None,
+        "pmi_write": None,
+        "pmi_readback": None,
+        "pmi_error": None,
     }
     step_path = None
     dxf_path = None
@@ -591,7 +1228,11 @@ def cmd_generate(request_path):
         path = Path(o["path"])
         path.parent.mkdir(parents=True, exist_ok=True)
         if o["format"] == "step":
-            quiet(export_step, part, str(path))
+            if params.get("pmi") is not None:
+                # PMI宣言仕様だけAP242（ADR 0006 未決定事項3の決定）
+                result["pmi_write"] = quiet(export_step_pmi, part, path, params)
+            else:
+                quiet(export_step, part, str(path))
             step_path = path
         elif o["format"] == "dxf":
             if params.get("k_factor", 0.5) is None and (params.get("bend_radius_mm") or 0) > 0:
@@ -625,6 +1266,10 @@ def cmd_generate(request_path):
                 result["readback"] = measured
         except Exception as e:
             result["readback_error"] = f"{type(e).__name__}: {e}"
+        try:
+            result["pmi_readback"] = quiet(read_pmi, step_path)
+        except Exception as e:
+            result["pmi_error"] = f"{type(e).__name__}: {e}"
     json.dump(result, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0
@@ -641,6 +1286,12 @@ def cmd_measure(step_path, keepout_box=None, part_type=None, hole_groups=None):
             return fail("STEP読み戻し失敗: 形状が得られなかった（空形状）")
     except Exception as e:
         return fail(f"STEP読み戻し失敗: {type(e).__name__}: {e}")
+    try:
+        pmi_readback = quiet(read_pmi, step_path)
+        pmi_error = None
+    except Exception as e:
+        pmi_readback = None
+        pmi_error = f"{type(e).__name__}: {e}"
     json.dump({
         "ok": True,
         "mode": "measure",
@@ -651,6 +1302,9 @@ def cmd_measure(step_path, keepout_box=None, part_type=None, hole_groups=None):
         "readback_error": None,
         "dxf_readback": None,
         "dxf_error": None,
+        "pmi_write": None,
+        "pmi_readback": pmi_readback,
+        "pmi_error": pmi_error,
     }, sys.stdout, ensure_ascii=False)
     sys.stdout.write("\n")
     return 0

@@ -19,6 +19,11 @@ module checker
 // 種類適合、データム定義、公差値、位置度と holes[].position_tol_mm の
 // 等価（value_mm = 2×position_tol_mm、未決定事項6の決定）を段1で弾く。
 // 公称幾何関係の矛盾と現物公差の扱いは judge.sigil（段5d）が担う。
+// 段5e: pmi 宣言（任意項目）がある仕様だけ AP242 意味的PMIを書き出し、
+// 読み戻して judge.sigil が項目ごとに照合する（ADR 0006 決定7・
+// 未決定事項3の決定。宣言の無い仕様とアセンブリは AP214 のまま）。
+// pmi.notes（注記自由文）と pmi.graphical（図形PMI）は書けないため、
+// 段1では宣言の形だけを検査し、要求された場合は判定側で未検証になる。
 
 pub struct Check {
   id: String,
@@ -891,6 +896,15 @@ fn build_output(s: &Summary, nodes: &List<JsonNode>, checks: &List<Check>, stage
   }
   root_fields.push(JsonField.new("datums", datums_i));
   root_fields.push(JsonField.new("geometric_tolerances", geo_i));
+  // PMI宣言の写し（段5e）
+  let mut pmi_i = b_null(&mut b);
+  if s.src_root >= 0 {
+    let p_idx = field_idx(&nodes, s.src_root, "pmi");
+    if p_idx >= 0 {
+      pmi_i = copy_node(&mut b, &nodes, p_idx);
+    }
+  }
+  root_fields.push(JsonField.new("pmi", pmi_i));
   root_fields.push(JsonField.new("checks", checks_i));
   root_fields.push(JsonField.new("stage1", stage1_i));
   root_fields.push(JsonField.new("overall", overall_i));
@@ -1912,6 +1926,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
   top_allowed.push("effects");
   top_allowed.push("datums");
   top_allowed.push("geometric_tolerances");
+  top_allowed.push("pmi");
   check_unknown(&nodes, root, &top_allowed, "トップレベル", &mut unknown_problems);
 
   // 必須項目の存在
@@ -3201,6 +3216,66 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     rwi = rwi + 1;
   }
 
+
+  // pmi（段5e、ADR 0006 決定7）。宣言がある仕様だけ AP242 意味的PMIを
+  // 書き出すため、STEP書き出しの宣言が必須。notes / graphical は
+  // 書けない項目の要求として形だけ検査し、判定側で未検証になる。
+  let pmi_idx = field_idx(&nodes, root, "pmi");
+  let mut pmi_problems = empty_strings();
+  if pmi_idx >= 0 {
+    if node_kind(&nodes, pmi_idx) != 6 {
+      type_problems.push("pmi はオブジェクトでなければならない");
+      pmi_problems.push("pmi がオブジェクトでない");
+    } else {
+      let mut allowed = empty_strings();
+      allowed.push("notes");
+      allowed.push("graphical");
+      let unknown_before = unknown_problems.len();
+      check_unknown(&nodes, pmi_idx, &allowed, "pmi", &mut unknown_problems);
+      if unknown_problems.len() > unknown_before {
+        pmi_problems.push("pmi に未知の項目がある（許可は notes / graphical のみ）");
+      }
+      let notes_idx = field_idx(&nodes, pmi_idx, "notes");
+      if notes_idx >= 0 {
+        if node_kind(&nodes, notes_idx) != 5 {
+          type_problems.push("pmi.notes は配列でなければならない");
+          pmi_problems.push("pmi.notes が配列でない");
+        } else {
+          let note_items = arr_items(&nodes, notes_idx);
+          let mut ni = 0;
+          while ni < note_items.len() {
+            let note = get_str(&nodes, int_at(&note_items, ni));
+            if note == "" {
+              pmi_problems.push("pmi.notes に文字列でないか空の要素がある");
+            }
+            ni = ni + 1;
+          }
+        }
+      }
+      let graphical_idx = field_idx(&nodes, pmi_idx, "graphical");
+      if graphical_idx >= 0 && node_kind(&nodes, graphical_idx) != 1 {
+        type_problems.push("pmi.graphical は真偽でなければならない");
+        pmi_problems.push("pmi.graphical が真偽でない");
+      }
+    }
+    let mut has_step_write = false;
+    let mut wi2 = 0;
+    while wi2 < summary.writes.len() {
+      match summary.writes.get(wi2) {
+        Some(w) => {
+          if w.format == "step" {
+            has_step_write = true;
+          }
+        }
+        None => {}
+      }
+      wi2 = wi2 + 1;
+    }
+    if !has_step_write {
+      pmi_problems.push("pmi 宣言には effects.writes への step 書き出し宣言が必要（AP242 PMIの書き出し先が無い）");
+    }
+  }
+
   // mass / volume の上限宣言
   let mass_idx = field_idx(&nodes, root, "mass_max_g");
   let mut has_mass_max = false;
@@ -3269,6 +3344,11 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
     add_check(&mut checks, "geometric_tolerances", "unverified", "optional", "datums/geometric_tolerances 未宣言のため幾何公差の宣言検査は未検証");
   } else {
     finish_check(&mut checks, "geometric_tolerances", "stage1", &geo_problems, "幾何公差の宣言（付着先・データム・種類・公差値・位置度の等価）に問題は無い");
+  }
+  if pmi_idx < 0 {
+    add_check(&mut checks, "pmi", "unverified", "optional", "pmi 未宣言のためAP242 PMIの書き出し・読み戻し照合は未検証（STEPはAP214）");
+  } else {
+    finish_check(&mut checks, "pmi", "stage1", &pmi_problems, "PMI宣言（AP242意味的PMI。注記・図形PMIの要求は判定側で未検証）に問題は無い");
   }
   if clearance_idx < 0 {
     add_check(&mut checks, "clearance", "unverified", "optional", "clearance 未指定のため干渉条件は未検証");

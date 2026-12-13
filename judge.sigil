@@ -13,6 +13,9 @@ module judge
 // 材料カタログ参照仕様では測定JSONに載るカタログ解決値（段1チェッカが
 // 明示宣言と照合済み）を、非参照仕様では従来近似K=0.5を使う。K値の
 // 妥当性は未検証であり、範囲外・明示宣言なしのKは unverified とする。
+// 段5eはAP242意味的PMIの読み戻し照合で、pmi宣言仕様だけを対象に
+// 寸法公差・幾何公差・データム・材料・検証特性・許容差符号を項目ごとに
+// 照合する（scope=stage5e、必須）。注記・図形PMIは書けず未検証。
 // 段5dは幾何公差（datums/geometric_tolerances）のモデル上検査で、
 // 付着先・データムの種類適合と公称幾何関係の矛盾を名前つき形状要素の
 // 測定で照合する（scope=stage5d、必須）。現物が公差内かは製造後検査の
@@ -653,6 +656,148 @@ fn j_find_datum(nodes: &List<JsonNode>, root: Int, datum_id: String) -> Int
   }
   return -1;
 }
+
+
+// --- 段5e: AP242意味的PMIの読み戻し照合（ADR 0006 決定7） ---
+// pmi 宣言がある仕様だけ AP242 で書き出され、worker が GDT モードで
+// 読み戻した項目（種類・値・許容差・データム参照・付着面幾何）を
+// ここで仕様と項目ごとに照合する（scope=stage5e、必須）。注記自由文と
+// 図形PMIは書けないため、要求された場合は未検証とし合格と偽らない。
+// 他の読み手での解釈は未検証として scope=optional で明示する。
+
+fn j_has_prefix(s: String, prefix: String) -> Bool
+  intent "文字列が指定の接頭辞で始まるか"
+  requires none
+  ensures none
+  effects none
+{
+  let bytes = s.as_bytes();
+  let prefix_bytes = prefix.as_bytes();
+  if bytes.byte_len() < prefix_bytes.byte_len() {
+    return false;
+  }
+  let mut i = 0;
+  while i < prefix_bytes.byte_len() {
+    if bytes.get(i).unwrap_or(0) != prefix_bytes.get(i).unwrap_or(0) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+fn j_pmi_eps() -> Float
+  intent "PMI読み戻し値の照合許容幅（STEPテキストの丸めを含む）"
+  requires none
+  ensures none
+  effects none
+{
+  return 0.00001;
+}
+
+fn j_face_plane_match(nodes: &List<JsonNode>, face: Int, named: Int) -> Bool
+  intent "PMI付着面（平面）が名前つき形状要素の平面と同一平面か"
+  requires none
+  ensures none
+  effects none
+{
+  if face < 0 || named < 0 {
+    return false;
+  }
+  if get_str(&nodes, field_idx(&nodes, face, "kind")) != "plane" {
+    return false;
+  }
+  if get_str(&nodes, field_idx(&nodes, named, "kind")) != "plane" {
+    return false;
+  }
+  let face_normal = field_idx(&nodes, face, "normal");
+  let named_normal = field_idx(&nodes, named, "normal");
+  if fabs(j_vec_dot(&nodes, face_normal, named_normal)) < 0.999999 {
+    return false;
+  }
+  let face_point = field_idx(&nodes, face, "point_mm");
+  let named_point = field_idx(&nodes, named, "point_mm");
+  let dist = fabs(
+    (arr_num(&nodes, face_point, 0) - arr_num(&nodes, named_point, 0)) * arr_num(&nodes, named_normal, 0)
+    + (arr_num(&nodes, face_point, 1) - arr_num(&nodes, named_point, 1)) * arr_num(&nodes, named_normal, 1)
+    + (arr_num(&nodes, face_point, 2) - arr_num(&nodes, named_point, 2)) * arr_num(&nodes, named_normal, 2));
+  return dist <= j_pmi_eps();
+}
+
+fn j_face_hole_match(nodes: &List<JsonNode>, face: Int, center_x: Float, center_y: Float, diameter: Float) -> Bool
+  intent "PMI付着面（円筒）が宣言穴（中心・径）と一致するか"
+  requires none
+  ensures none
+  effects none
+{
+  if face < 0 {
+    return false;
+  }
+  if get_str(&nodes, field_idx(&nodes, face, "kind")) != "cylinder" {
+    return false;
+  }
+  if fabs(num_field(&nodes, face, "diameter_mm") - diameter) > j_pmi_eps() {
+    return false;
+  }
+  let center = field_idx(&nodes, face, "center_mm");
+  if node_kind(&nodes, center) != 5 {
+    return false;
+  }
+  return fabs(arr_num(&nodes, center, 0) - center_x) <= j_pmi_eps()
+    && fabs(arr_num(&nodes, center, 1) - center_y) <= j_pmi_eps();
+}
+
+fn j_dim_feature_pair(part_type: String, dim_id: String) -> List<String>
+  intent "寸法idが付着する名前つき形状要素の対（対応が無ければ空）"
+  requires none
+  ensures none
+  effects none
+{
+  let mut pair = empty_strings();
+  if part_type == "l_bracket" {
+    if dim_id == "flange_length" {
+      pair.push("end.x0");
+      pair.push("end.x1");
+    } else if dim_id == "flange_width" {
+      pair.push("base.front");
+      pair.push("wall.outer");
+    } else if dim_id == "height" {
+      pair.push("base.bottom");
+      pair.push("wall.top");
+    } else if dim_id == "thickness" {
+      pair.push("base.bottom");
+      pair.push("base.top");
+    }
+  } else if part_type == "flat_panel" {
+    if dim_id == "length" {
+      pair.push("panel.edge_x0");
+      pair.push("panel.edge_x1");
+    } else if dim_id == "width" {
+      pair.push("panel.edge_y0");
+      pair.push("panel.edge_y1");
+    } else if dim_id == "thickness" {
+      pair.push("panel.bottom");
+      pair.push("panel.top");
+    }
+  }
+  return pair;
+}
+
+fn j_mark_used(used: &List<Bool>, index: Int) -> List<Bool>
+  intent "使用済み一覧の index を true にした新しい一覧"
+  requires none
+  ensures none
+  effects none
+{
+  let mut next_used = empty_bools();
+  let mut i = 0;
+  while i < used.len() {
+    next_used.push(bool_at(&used, i) || i == index);
+    i = i + 1;
+  }
+  return next_used;
+}
+
 
 fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
   intent "仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
@@ -1917,6 +2062,526 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     add_jcheck(&mut checks, "geometric_tolerance_physical", "unverified", "optional", "現物が幾何公差内かは製造後検査の領域であり、この検査の範囲外・未検証である（モデル上検査の合格は現物の公差内を意味しない）", pm, pd);
   }
 
+  // --- AP242意味的PMI（段5e、ADR 0006 決定7・未決定事項3の決定） ---
+  // pmi 宣言がある仕様だけ AP242 で書き出され、読み戻し項目を仕様と
+  // 項目ごとに照合する（scope=stage5e、必須）。宣言が無ければ
+  // scope=optional の未検証とし、総合判定は落とさない（AP214のまま）。
+  let pmi_decl_idx = field_idx(&sn, sroot, "pmi");
+  if pmi_decl_idx < 0 {
+    let pm = b_null(&mut b);
+    let pd = b_null(&mut b);
+    add_jcheck(&mut checks, "pmi", "unverified", "optional", "pmi 未宣言のためAP242 PMIの書き出し・読み戻し照合は未検証（STEPはAP214）", pm, pd);
+  } else if node_kind(&sn, pmi_decl_idx) != 6 {
+    let pm = b_null(&mut b);
+    let pd = copy_node(&mut b, &sn, pmi_decl_idx);
+    add_jcheck(&mut checks, "pmi", "fail", "stage5e", "pmi はオブジェクトでなければならない", pm, pd);
+  } else {
+    let pmi_meas = field_idx(&mn, mroot, "pmi_readback");
+    let has_pmi_meas = node_kind(&mn, pmi_meas) == 6 && get_bool(&mn, field_idx(&mn, pmi_meas, "read_ok"));
+    let pmi_dims_meas = arr_items(&mn, field_idx(&mn, pmi_meas, "dimensions"));
+    let pmi_geom_meas = arr_items(&mn, field_idx(&mn, pmi_meas, "geometric_tolerances"));
+    let pmi_datums_meas = arr_items(&mn, field_idx(&mn, pmi_meas, "datums"));
+    let mut used_pmi_dims = empty_bools();
+    let mut udi = 0;
+    while udi < pmi_dims_meas.len() {
+      used_pmi_dims.push(false);
+      udi = udi + 1;
+    }
+    let mut used_pmi_geom = empty_bools();
+    let mut ugi = 0;
+    while ugi < pmi_geom_meas.len() {
+      used_pmi_geom.push(false);
+      ugi = ugi + 1;
+    }
+    let mut used_pmi_datums = empty_bools();
+    let mut udi2 = 0;
+    while udi2 < pmi_datums_meas.len() {
+      used_pmi_datums.push(false);
+      udi2 = udi2 + 1;
+    }
+    let mut expected_pmi_dims = 0;
+    let mut expected_pmi_geom = 0;
+    let mut expected_pmi_datums = 0;
+    // 許容差符号のテキスト照合用: 期待する lower_bound / upper_bound
+    let mut sign_lower = empty_floats();
+    let mut sign_upper = empty_floats();
+
+    // スキーマ（AP242であること）
+    let mut schema_measured = b_null(&mut b);
+    if node_kind(&mn, pmi_meas) == 6 {
+      schema_measured = copy_node(&mut b, &mn, field_idx(&mn, pmi_meas, "file_schema"));
+    }
+    let schema_declared = copy_node(&mut b, &sn, pmi_decl_idx);
+    let file_schema = get_str(&mn, field_idx(&mn, pmi_meas, "file_schema"));
+    if has_pmi_meas && j_has_prefix(file_schema.clone(), "AP242_") {
+      add_jcheck(&mut checks, "pmi_schema", "pass", "stage5e", "STEPのFILE_SCHEMAがAP242であり、意味的PMIを読み戻せた", schema_measured, schema_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_schema", "fail", "stage5e", "STEPのFILE_SCHEMAがAP242でないか、PMIを読み戻せていない", schema_measured, schema_declared);
+    }
+
+    // 寸法公差（dimensions と板厚。板厚は2面間の線形距離寸法）
+    let mut pmi_dim_ids = empty_strings();
+    let mut pmi_dim_nom = empty_floats();
+    let mut pmi_dim_plus = empty_floats();
+    let mut pmi_dim_minus = empty_floats();
+    let mut pmi_dim_nodes = empty_ints();
+    let decl_dims = arr_items(&sn, field_idx(&sn, sroot, "dimensions"));
+    let mut ddi = 0;
+    while ddi < decl_dims.len() {
+      let d = int_at(&decl_dims, ddi);
+      pmi_dim_ids.push(get_str(&sn, field_idx(&sn, d, "id")));
+      pmi_dim_nom.push(num_field(&sn, d, "nominal_mm"));
+      pmi_dim_plus.push(num_field(&sn, d, "tol_plus_mm"));
+      pmi_dim_minus.push(num_field(&sn, d, "tol_minus_mm"));
+      pmi_dim_nodes.push(d);
+      ddi = ddi + 1;
+    }
+    if thickness_decl >= 0 {
+      pmi_dim_ids.push("thickness");
+      pmi_dim_nom.push(num_field(&sn, thickness_decl, "nominal"));
+      pmi_dim_plus.push(num_field(&sn, thickness_decl, "tol_plus"));
+      pmi_dim_minus.push(num_field(&sn, thickness_decl, "tol_minus"));
+      pmi_dim_nodes.push(thickness_decl);
+    }
+    let mut pdi = 0;
+    while pdi < pmi_dim_ids.len() {
+      let dim_id = j_str_at(&pmi_dim_ids, pdi);
+      let nominal = float_at(&pmi_dim_nom, pdi);
+      let plus = float_at(&pmi_dim_plus, pdi);
+      let minus = float_at(&pmi_dim_minus, pdi);
+      let declared_node = copy_node(&mut b, &sn, int_at(&pmi_dim_nodes, pdi));
+      let check_id = cat("pmi_dimension:", dim_id.clone());
+      let pair = j_dim_feature_pair(part_type.clone(), dim_id.clone());
+      if pair.len() != 2 {
+        let pm = b_null(&mut b);
+        add_jcheck(&mut checks, check_id, "unverified", "stage5e", "付着面の対応が無い寸法idのためPMIに書けず未検証（合格と偽らない）", pm, declared_node);
+      } else {
+        expected_pmi_dims = expected_pmi_dims + 1;
+        sign_lower.push(0.0 - minus);
+        sign_upper.push(plus);
+        let named_first = j_find_named(&mn, readback, j_str_at(&pair, 0));
+        let named_second = j_find_named(&mn, readback, j_str_at(&pair, 1));
+        let mut found = -1;
+        let mut mi2 = 0;
+        while mi2 < pmi_dims_meas.len() && found < 0 {
+          if !bool_at(&used_pmi_dims, mi2) {
+            let cand = int_at(&pmi_dims_meas, mi2);
+            let first_faces = arr_items(&mn, field_idx(&mn, cand, "first"));
+            let second_faces = arr_items(&mn, field_idx(&mn, cand, "second"));
+            if get_str(&mn, field_idx(&mn, cand, "type")) == "linear_distance"
+              && fabs(num_field(&mn, cand, "value_mm") - nominal) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_plus_mm") - plus) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_minus_mm") - minus) <= j_pmi_eps()
+              && first_faces.len() == 1 && second_faces.len() == 1
+              && j_face_plane_match(&mn, int_at(&first_faces, 0), named_first)
+              && j_face_plane_match(&mn, int_at(&second_faces, 0), named_second) {
+              found = mi2;
+            }
+          }
+          mi2 = mi2 + 1;
+        }
+        if found >= 0 {
+          used_pmi_dims = j_mark_used(&used_pmi_dims, found);
+          let measured_node = copy_node(&mut b, &mn, int_at(&pmi_dims_meas, found));
+          add_jcheck(&mut checks, check_id, "pass", "stage5e", "寸法公差（種類・値・許容差・付着面）がAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
+        } else {
+          let pm = b_null(&mut b);
+          add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言寸法公差に一致するAP242 PMI項目（種類・値・許容差・付着面）が読み戻しに無い", pm, declared_node);
+        }
+      }
+      pdi = pdi + 1;
+    }
+
+    // 穴径公差（穴ごとに直径寸法）
+    let mut phi = 0;
+    while phi < hole_groups.len() {
+      let g = int_at(&hole_groups, phi);
+      let hole_id = get_str(&sn, field_idx(&sn, g, "id"));
+      let dia_decl = field_idx(&sn, g, "diameter_mm");
+      let dia_nom = num_field(&sn, dia_decl, "nominal");
+      let dia_plus = num_field(&sn, dia_decl, "tol_plus");
+      let dia_minus = num_field(&sn, dia_decl, "tol_minus");
+      let centers = arr_items(&sn, field_idx(&sn, g, "centers_mm"));
+      let mut matched_nodes = empty_ints();
+      let mut all_matched = true;
+      let mut pci = 0;
+      while pci < centers.len() {
+        expected_pmi_dims = expected_pmi_dims + 1;
+        sign_lower.push(0.0 - dia_minus);
+        sign_upper.push(dia_plus);
+        let center = int_at(&centers, pci);
+        let cx = arr_num(&sn, center, 0);
+        let cy = arr_num(&sn, center, 1);
+        let mut found = -1;
+        let mut mi3 = 0;
+        while mi3 < pmi_dims_meas.len() && found < 0 {
+          if !bool_at(&used_pmi_dims, mi3) {
+            let cand = int_at(&pmi_dims_meas, mi3);
+            let first_faces = arr_items(&mn, field_idx(&mn, cand, "first"));
+            let second_faces = arr_items(&mn, field_idx(&mn, cand, "second"));
+            if get_str(&mn, field_idx(&mn, cand, "type")) == "diameter"
+              && fabs(num_field(&mn, cand, "value_mm") - dia_nom) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_plus_mm") - dia_plus) <= j_pmi_eps()
+              && fabs(num_field(&mn, cand, "tol_minus_mm") - dia_minus) <= j_pmi_eps()
+              && first_faces.len() == 1 && second_faces.len() == 0
+              && j_face_hole_match(&mn, int_at(&first_faces, 0), cx, cy, dia_nom) {
+              found = mi3;
+            }
+          }
+          mi3 = mi3 + 1;
+        }
+        if found >= 0 {
+          used_pmi_dims = j_mark_used(&used_pmi_dims, found);
+          matched_nodes.push(copy_node(&mut b, &mn, int_at(&pmi_dims_meas, found)));
+        } else {
+          all_matched = false;
+        }
+        pci = pci + 1;
+      }
+      let measured_node = b_arr(&mut b, matched_nodes);
+      let declared_node = copy_node(&mut b, &sn, g);
+      let check_id = cat("pmi_hole_diameter:", hole_id.clone());
+      if all_matched && centers.len() > 0 {
+        add_jcheck(&mut checks, check_id, "pass", "stage5e", "穴径公差（直径寸法・値・許容差・付着円筒面）が穴ごとにAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言穴径公差に一致するAP242 PMI項目が穴ごとに読み戻しにそろっていない", measured_node, declared_node);
+      }
+      phi = phi + 1;
+    }
+
+    // データム（宣言1件につき1項目。穴グループは全穴面を持つ
+    // パターンデータムとして書かれ、付着面の集合で照合する）
+    let datum_decl_items = arr_items(&sn, field_idx(&sn, sroot, "datums"));
+    let mut pmi_datum_i = 0;
+    while pmi_datum_i < datum_decl_items.len() {
+      let decl = int_at(&datum_decl_items, pmi_datum_i);
+      let datum_id = get_str(&sn, field_idx(&sn, decl, "id"));
+      let feature = get_str(&sn, field_idx(&sn, decl, "feature"));
+      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids);
+      expected_pmi_datums = expected_pmi_datums + 1;
+      let mut matched_nodes = empty_ints();
+      let mut found = -1;
+      let mut mi4 = 0;
+      while mi4 < pmi_datums_meas.len() && found < 0 {
+        if !bool_at(&used_pmi_datums, mi4) {
+          let cand = int_at(&pmi_datums_meas, mi4);
+          let target_faces = arr_items(&mn, field_idx(&mn, cand, "target"));
+          let mut face_match = false;
+          if get_str(&mn, field_idx(&mn, cand, "name")) == datum_id {
+            if fkind == "plane" && target_faces.len() == 1 {
+              let named = j_find_named(&mn, readback, feature.clone());
+              face_match = j_face_plane_match(&mn, int_at(&target_faces, 0), named);
+            } else if fkind == "hole" {
+              let mut hi5 = 0;
+              while hi5 < hole_groups.len() {
+                let g = int_at(&hole_groups, hi5);
+                if feature == cat("hole:", get_str(&sn, field_idx(&sn, g, "id"))) {
+                  let dia_nom = num_field(&sn, field_idx(&sn, g, "diameter_mm"), "nominal");
+                  let centers = arr_items(&sn, field_idx(&sn, g, "centers_mm"));
+                  if target_faces.len() == centers.len() && centers.len() > 0 {
+                    face_match = true;
+                    let mut used_faces = empty_bools();
+                    let mut ufi = 0;
+                    while ufi < target_faces.len() {
+                      used_faces.push(false);
+                      ufi = ufi + 1;
+                    }
+                    let mut pci2 = 0;
+                    while pci2 < centers.len() {
+                      let center = int_at(&centers, pci2);
+                      let cx = arr_num(&sn, center, 0);
+                      let cy = arr_num(&sn, center, 1);
+                      let mut face_found = -1;
+                      let mut tfi = 0;
+                      while tfi < target_faces.len() && face_found < 0 {
+                        if !bool_at(&used_faces, tfi)
+                          && j_face_hole_match(&mn, int_at(&target_faces, tfi), cx, cy, dia_nom) {
+                          face_found = tfi;
+                        }
+                        tfi = tfi + 1;
+                      }
+                      if face_found >= 0 {
+                        used_faces = j_mark_used(&used_faces, face_found);
+                      } else {
+                        face_match = false;
+                      }
+                      pci2 = pci2 + 1;
+                    }
+                  }
+                }
+                hi5 = hi5 + 1;
+              }
+            }
+          }
+          if face_match {
+            found = mi4;
+          }
+        }
+        mi4 = mi4 + 1;
+      }
+      if found >= 0 {
+        used_pmi_datums = j_mark_used(&used_pmi_datums, found);
+        matched_nodes.push(copy_node(&mut b, &mn, int_at(&pmi_datums_meas, found)));
+      }
+      let measured_node = b_arr(&mut b, matched_nodes);
+      let declared_node = copy_node(&mut b, &sn, decl);
+      let check_id = cat("pmi_datum:", datum_id.clone());
+      if found >= 0 {
+        add_jcheck(&mut checks, check_id, "pass", "stage5e", "データム（名前・付着面）がAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言データムに一致するAP242 PMI項目（名前・付着面）が読み戻しにそろっていない", measured_node, declared_node);
+      }
+      pmi_datum_i = pmi_datum_i + 1;
+    }
+
+    // 幾何公差（平面は1件、穴グループは穴ごとに1件）
+    let mut pmi_geo_i = 0;
+    while pmi_geo_i < geo_items.len() {
+      let decl = int_at(&geo_items, pmi_geo_i);
+      let geo_id = get_str(&sn, field_idx(&sn, decl, "id"));
+      let gkind = get_str(&sn, field_idx(&sn, decl, "kind"));
+      let feature = get_str(&sn, field_idx(&sn, decl, "feature"));
+      let gvalue = num_field(&sn, decl, "value_mm");
+      let mut expected_zone = "none";
+      if get_str(&sn, field_idx(&sn, decl, "zone")) == "diameter" {
+        expected_zone = "diameter";
+      }
+      let decl_refs = arr_items(&sn, field_idx(&sn, decl, "datums"));
+      let fkind = j_feature_kind(part_type.clone(), feature.clone(), &geo_hole_ids);
+      let mut matched_nodes = empty_ints();
+      let mut all_matched = true;
+      let mut instance_count = 0;
+      // 付着先の候補（平面は中心なし、穴は中心ごと）を平行リストで持つ
+      let mut target_cx = empty_floats();
+      let mut target_cy = empty_floats();
+      let mut target_dia = empty_floats();
+      if fkind == "plane" {
+        target_cx.push(0.0);
+        target_cy.push(0.0);
+        target_dia.push(0.0);
+      } else if fkind == "hole" {
+        let mut hi6 = 0;
+        while hi6 < hole_groups.len() {
+          let g = int_at(&hole_groups, hi6);
+          if feature == cat("hole:", get_str(&sn, field_idx(&sn, g, "id"))) {
+            let dia_nom = num_field(&sn, field_idx(&sn, g, "diameter_mm"), "nominal");
+            let centers = arr_items(&sn, field_idx(&sn, g, "centers_mm"));
+            let mut pci3 = 0;
+            while pci3 < centers.len() {
+              let center = int_at(&centers, pci3);
+              target_cx.push(arr_num(&sn, center, 0));
+              target_cy.push(arr_num(&sn, center, 1));
+              target_dia.push(dia_nom);
+              pci3 = pci3 + 1;
+            }
+          }
+          hi6 = hi6 + 1;
+        }
+      }
+      let named = j_find_named(&mn, readback, feature.clone());
+      let mut ti = 0;
+      while ti < target_cx.len() {
+        instance_count = instance_count + 1;
+        expected_pmi_geom = expected_pmi_geom + 1;
+        let mut found = -1;
+        let mut mi6 = 0;
+        while mi6 < pmi_geom_meas.len() && found < 0 {
+          if !bool_at(&used_pmi_geom, mi6) {
+            let cand = int_at(&pmi_geom_meas, mi6);
+            let target_faces = arr_items(&mn, field_idx(&mn, cand, "target"));
+            let cand_refs = arr_items(&mn, field_idx(&mn, cand, "datums"));
+            let mut refs_match = cand_refs.len() == decl_refs.len();
+            let mut rj2 = 0;
+            while rj2 < decl_refs.len() && rj2 < cand_refs.len() {
+              if get_str(&mn, int_at(&cand_refs, rj2)) != get_str(&sn, int_at(&decl_refs, rj2)) {
+                refs_match = false;
+              }
+              rj2 = rj2 + 1;
+            }
+            let mut face_match = false;
+            if target_faces.len() == 1 {
+              if fkind == "plane" {
+                face_match = j_face_plane_match(&mn, int_at(&target_faces, 0), named);
+              } else if fkind == "hole" {
+                face_match = j_face_hole_match(&mn, int_at(&target_faces, 0), float_at(&target_cx, ti), float_at(&target_cy, ti), float_at(&target_dia, ti));
+              }
+            }
+            if get_str(&mn, field_idx(&mn, cand, "kind")) == gkind
+              && fabs(num_field(&mn, cand, "value_mm") - gvalue) <= j_pmi_eps()
+              && get_str(&mn, field_idx(&mn, cand, "zone")) == expected_zone
+              && refs_match && face_match {
+              found = mi6;
+            }
+          }
+          mi6 = mi6 + 1;
+        }
+        if found >= 0 {
+          used_pmi_geom = j_mark_used(&used_pmi_geom, found);
+          matched_nodes.push(copy_node(&mut b, &mn, int_at(&pmi_geom_meas, found)));
+        } else {
+          all_matched = false;
+        }
+        ti = ti + 1;
+      }
+      let measured_node = b_arr(&mut b, matched_nodes);
+      let declared_node = copy_node(&mut b, &sn, decl);
+      let check_id = cat("pmi_geometric_tolerance:", geo_id.clone());
+      if all_matched && instance_count > 0 {
+        add_jcheck(&mut checks, check_id, "pass", "stage5e", "幾何公差（種類・値・公差域・データム参照・付着面）がAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
+      } else {
+        add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言幾何公差に一致するAP242 PMI項目（種類・値・公差域・データム参照・付着面）が読み戻しにそろっていない", measured_node, declared_node);
+      }
+      pmi_geo_i = pmi_geo_i + 1;
+    }
+
+    // 項目数（宣言に無い余分なPMI項目が無いこと）
+    let mut count_meas_fields = empty_fields();
+    count_meas_fields.push(JsonField.new("dimensions", b_int(&mut b, pmi_dims_meas.len())));
+    count_meas_fields.push(JsonField.new("geometric_tolerances", b_int(&mut b, pmi_geom_meas.len())));
+    count_meas_fields.push(JsonField.new("datums", b_int(&mut b, pmi_datums_meas.len())));
+    let count_measured = b_obj(&mut b, count_meas_fields);
+    let mut count_decl_fields = empty_fields();
+    count_decl_fields.push(JsonField.new("dimensions", b_int(&mut b, expected_pmi_dims)));
+    count_decl_fields.push(JsonField.new("geometric_tolerances", b_int(&mut b, expected_pmi_geom)));
+    count_decl_fields.push(JsonField.new("datums", b_int(&mut b, expected_pmi_datums)));
+    let count_declared = b_obj(&mut b, count_decl_fields);
+    if has_pmi_meas && pmi_dims_meas.len() == expected_pmi_dims && pmi_geom_meas.len() == expected_pmi_geom && pmi_datums_meas.len() == expected_pmi_datums {
+      add_jcheck(&mut checks, "pmi_item_counts", "pass", "stage5e", "PMI項目数（寸法・幾何公差・データム）が宣言から期待される数と一致し、余分な項目は無い", count_measured, count_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_item_counts", "fail", "stage5e", "PMI項目数（寸法・幾何公差・データム）が宣言から期待される数と一致しない（欠落または余分な項目がある）", count_measured, count_declared);
+    }
+
+    // 材料（名前・密度。密度は単位なしの比で書かれ、単位は仕様の規約 g/cm3）
+    let materials_meas = arr_items(&mn, field_idx(&mn, pmi_meas, "materials"));
+    let mut material_measured = b_null(&mut b);
+    if node_kind(&mn, pmi_meas) == 6 {
+      material_measured = copy_node(&mut b, &mn, field_idx(&mn, pmi_meas, "materials"));
+    }
+    let mut material_decl_fields = empty_fields();
+    material_decl_fields.push(JsonField.new("name", b_str(&mut b, get_str(&sn, field_idx(&sn, material, "name")))));
+    if has_effective_density {
+      material_decl_fields.push(JsonField.new("density_g_cm3", b_num(&mut b, effective_density)));
+    }
+    let material_declared = b_obj(&mut b, material_decl_fields);
+    if !has_effective_density {
+      add_jcheck(&mut checks, "pmi_material", "unverified", "stage5e", "密度が未宣言（直接宣言・材料カタログとも無し）のため材料名・密度をPMIに書けず未検証（0で代用しない）", material_measured, material_declared);
+    } else if materials_meas.len() == 1
+      && get_str(&mn, field_idx(&mn, int_at(&materials_meas, 0), "name")) == get_str(&sn, field_idx(&sn, material, "name"))
+      && fabs(num_field(&mn, int_at(&materials_meas, 0), "density_g_cm3") - effective_density) <= j_pmi_eps() {
+      add_jcheck(&mut checks, "pmi_material", "pass", "stage5e", "材料名・密度がAP242 PMIに書かれ読み戻しで一致する（密度は単位なしの比で、単位は仕様の規約 g/cm3 で補う）", material_measured, material_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_material", "fail", "stage5e", "宣言材料（名前・密度）に一致するAP242 PMI項目が読み戻しに無い", material_measured, material_declared);
+    }
+
+    // 検証特性（体積・重心。読み戻し形状の再測定と照合する）
+    let validation_meas = field_idx(&mn, pmi_meas, "validation_properties");
+    let mut validation_measured = b_null(&mut b);
+    if node_kind(&mn, validation_meas) == 6 {
+      validation_measured = copy_node(&mut b, &mn, validation_meas);
+    }
+    let mut validation_decl_fields = empty_fields();
+    if has_readback {
+      validation_decl_fields.push(JsonField.new("volume_mm3", b_num(&mut b, rb_volume)));
+      let centroid_copy = copy_node(&mut b, &mn, field_idx(&mn, readback, "centroid_mm"));
+      validation_decl_fields.push(JsonField.new("centroid_mm", centroid_copy));
+    }
+    let validation_declared = b_obj(&mut b, validation_decl_fields);
+    let vp_volume_idx = field_idx(&mn, validation_meas, "volume_mm3");
+    let vp_centroid = field_idx(&mn, validation_meas, "centroid_mm");
+    let rb_centroid = field_idx(&mn, readback, "centroid_mm");
+    let mut centroid_match = node_kind(&mn, vp_centroid) == 5 && node_kind(&mn, rb_centroid) == 5;
+    let mut axi2 = 0;
+    while axi2 < 3 {
+      if fabs(arr_num(&mn, vp_centroid, axi2) - arr_num(&mn, rb_centroid, axi2)) > j_pmi_eps() {
+        centroid_match = false;
+      }
+      axi2 = axi2 + 1;
+    }
+    if has_pmi_meas && has_readback && is_num(&mn, vp_volume_idx)
+      && fabs(get_num(&mn, vp_volume_idx) - rb_volume) <= 0.001 && centroid_match {
+      add_jcheck(&mut checks, "pmi_validation_properties", "pass", "stage5e", "検証特性（体積・重心）がAP242 PMIに書かれ、読み戻し形状の再測定と一致する", validation_measured, validation_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_validation_properties", "fail", "stage5e", "検証特性（体積・重心）がAP242 PMIに無いか、読み戻し形状の再測定と一致しない", validation_measured, validation_declared);
+    }
+
+    // 許容差符号のテキスト照合（別経路。OCCT読み戻しは符号を落とす）
+    let tol_text_items = arr_items(&mn, field_idx(&mn, pmi_meas, "tolerance_values_text"));
+    let mut used_tol_text = empty_bools();
+    let mut uti = 0;
+    while uti < tol_text_items.len() {
+      used_tol_text.push(false);
+      uti = uti + 1;
+    }
+    let mut sign_match = tol_text_items.len() == sign_lower.len();
+    let mut sli = 0;
+    while sli < sign_lower.len() {
+      let mut found = -1;
+      let mut mi7 = 0;
+      while mi7 < tol_text_items.len() && found < 0 {
+        if !bool_at(&used_tol_text, mi7) {
+          let cand = int_at(&tol_text_items, mi7);
+          if is_num(&mn, field_idx(&mn, cand, "lower_bound"))
+            && is_num(&mn, field_idx(&mn, cand, "upper_bound"))
+            && fabs(num_field(&mn, cand, "lower_bound") - float_at(&sign_lower, sli)) <= j_pmi_eps()
+            && fabs(num_field(&mn, cand, "upper_bound") - float_at(&sign_upper, sli)) <= j_pmi_eps() {
+            found = mi7;
+          }
+        }
+        mi7 = mi7 + 1;
+      }
+      if found >= 0 {
+        used_tol_text = j_mark_used(&used_tol_text, found);
+      } else {
+        sign_match = false;
+      }
+      sli = sli + 1;
+    }
+    let mut sign_measured = b_null(&mut b);
+    if node_kind(&mn, pmi_meas) == 6 {
+      sign_measured = copy_node(&mut b, &mn, field_idx(&mn, pmi_meas, "tolerance_values_text"));
+    }
+    let mut sign_decl_items = empty_ints();
+    let mut sdi = 0;
+    while sdi < sign_lower.len() {
+      let mut f = empty_fields();
+      f.push(JsonField.new("lower_bound", b_num(&mut b, float_at(&sign_lower, sdi))));
+      f.push(JsonField.new("upper_bound", b_num(&mut b, float_at(&sign_upper, sdi))));
+      sign_decl_items.push(b_obj(&mut b, f));
+      sdi = sdi + 1;
+    }
+    let sign_declared = b_arr(&mut b, sign_decl_items);
+    if has_pmi_meas && sign_match {
+      add_jcheck(&mut checks, "pmi_tolerance_sign", "pass", "stage5e", "STEPテキストのTOLERANCE_VALUE lower_boundが-tol_minus、upper_boundがtol_plusであることを別経路で照合した（tol_minusは非負で渡している）", sign_measured, sign_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_tolerance_sign", "fail", "stage5e", "STEPテキストのTOLERANCE_VALUE（lower_bound=-tol_minus、upper_bound=tol_plus）が宣言と一致しない", sign_measured, sign_declared);
+    }
+
+    // 書けない項目（注記自由文・図形PMI）と他の読み手
+    let notes_items = arr_items(&sn, field_idx(&sn, pmi_decl_idx, "notes"));
+    if notes_items.len() > 0 {
+      let mut notes_measured = b_null(&mut b);
+      if node_kind(&mn, pmi_meas) == 6 {
+        notes_measured = b_num(&mut b, num_field(&mn, pmi_meas, "notes_count"));
+      }
+      let notes_declared = copy_node(&mut b, &sn, field_idx(&sn, pmi_decl_idx, "notes"));
+      add_jcheck(&mut checks, "pmi_notes", "unverified", "stage5e", "注記自由文はOCCT XDEではSTEPに書けないため未検証（正本は仕様JSONに置き、段4マニフェストに含める。合格と偽らない）", notes_measured, notes_declared);
+    }
+    let graphical_requested = get_bool(&sn, field_idx(&sn, pmi_decl_idx, "graphical"));
+    let mut graphical_measured = b_null(&mut b);
+    if node_kind(&mn, pmi_meas) == 6 {
+      graphical_measured = copy_node(&mut b, &mn, field_idx(&mn, pmi_meas, "graphical_counts"));
+    }
+    let graphical_declared = b_bool(&mut b, graphical_requested);
+    if graphical_requested {
+      add_jcheck(&mut checks, "pmi_graphical", "unverified", "stage5e", "図形PMI（人が見る寸法線・枠）は書いていないため、要求された図形PMIは未検証（意味的PMIのみ書き出す）", graphical_measured, graphical_declared);
+    } else {
+      add_jcheck(&mut checks, "pmi_graphical", "unverified", "optional", "図形PMI（人が見る寸法線・枠）は書いていない（意味的PMIのみ。表示は読み手側の描画に任される）", graphical_measured, graphical_declared);
+    }
+    let other_measured = b_null(&mut b);
+    let other_declared = copy_node(&mut b, &sn, pmi_decl_idx);
+    add_jcheck(&mut checks, "pmi_other_readers", "unverified", "optional", "他の読み手（NIST STEP File Analyzer等）でのAP242 PMI解釈は未検証（照合はOCCT書き出しと読み戻しの組で行い、同じ基盤の共通誤りが残る）", other_measured, other_declared);
+  }
+
   let effects_idx = field_idx(&sn, sroot, "effects");
   let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
   let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
@@ -1940,6 +2605,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   let mut stage3_seen = false;
   let mut stage5d_fail = false;
   let mut stage5d_seen = false;
+  let mut stage5e_fail = false;
+  let mut stage5e_seen = false;
+  let mut stage5e_unverified = false;
   let mut overall_unverified = false;
   let mut ci = 0;
   while ci < checks.len() {
@@ -1950,6 +2618,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         }
         if c.scope == "stage5d" {
           stage5d_seen = true;
+        }
+        if c.scope == "stage5e" {
+          stage5e_seen = true;
         }
         if c.status == "fail" {
           any_fail = true;
@@ -1962,6 +2633,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           if c.scope == "stage5d" {
             stage5d_fail = true;
           }
+          if c.scope == "stage5e" {
+            stage5e_fail = true;
+          }
         }
         if c.status == "unverified" {
           if c.scope == "stage2" {
@@ -1969,6 +2643,9 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
           }
           if c.scope == "stage3" {
             stage3_unverified = true;
+          }
+          if c.scope == "stage5e" {
+            stage5e_unverified = true;
           }
           if c.scope != "optional" {
             overall_unverified = true;
@@ -1999,6 +2676,14 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     stage5d = "fail";
   } else if !stage5d_seen {
     stage5d = "unverified";
+  }
+  // 段5e必須集合（pmi宣言仕様のPMI読み戻し照合）。未宣言なら未検証。
+  // 注記・図形PMIの要求など書けない項目があれば未検証になる。
+  let mut stage5e = "pass";
+  if stage5e_fail {
+    stage5e = "fail";
+  } else if stage5e_unverified || !stage5e_seen {
+    stage5e = "unverified";
   }
   let mut overall = "pass";
   if any_fail {
@@ -2072,6 +2757,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
   root_fields.push(JsonField.new("stage2", stage2_node));
   root_fields.push(JsonField.new("stage3", stage3_node));
   root_fields.push(JsonField.new("stage5d", b_str(&mut b, stage5d)));
+  root_fields.push(JsonField.new("stage5e", b_str(&mut b, stage5e)));
   // 幾何公差の宣言の写しと名前つき形状要素の測定（5eのPMI照合へ接続）
   let mut datums_out = b_null(&mut b);
   if field_idx(&sn, sroot, "datums") >= 0 {
@@ -2088,6 +2774,17 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
     named_out = copy_node(&mut b, &mn, field_idx(&mn, readback, "named_features"));
   }
   root_fields.push(JsonField.new("named_features", named_out));
+  // PMI宣言の写しと読み戻し項目（段5e）
+  let mut pmi_out = b_null(&mut b);
+  if field_idx(&sn, sroot, "pmi") >= 0 {
+    pmi_out = copy_node(&mut b, &sn, field_idx(&sn, sroot, "pmi"));
+  }
+  root_fields.push(JsonField.new("pmi", pmi_out));
+  let mut pmi_readback_out = b_null(&mut b);
+  if field_idx(&mn, mroot, "pmi_readback") >= 0 {
+    pmi_readback_out = copy_node(&mut b, &mn, field_idx(&mn, mroot, "pmi_readback"));
+  }
+  root_fields.push(JsonField.new("pmi_readback", pmi_readback_out));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   root_fields.push(JsonField.new("conformance_reason", reason_node));
@@ -2730,6 +3427,9 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   let pc_measured = b_null(&mut b);
   let pc_declared = b_null(&mut b);
   add_jcheck(&mut checks, "part_conformance", "unverified", "optional", "部品単体の段2・段3適合はこのアセンブリ実行では未検証（部品仕様は段1検査とハッシュ照合のみ）", pc_measured, pc_declared);
+  let pmi_asm_measured = b_null(&mut b);
+  let pmi_asm_declared = b_null(&mut b);
+  add_jcheck(&mut checks, "pmi", "unverified", "optional", "アセンブリのAP242往復とアセンブリ内部品へのPMIは未検証（アセンブリSTEPはAP214。PMIは部品単体のpmi宣言仕様だけ）", pmi_asm_measured, pmi_asm_declared);
 
   let network = get_str(&sn, field_idx(&sn, effects_idx, "network"));
   let machine_send = get_bool(&sn, field_idx(&sn, effects_idx, "machine_send"));
@@ -2855,6 +3555,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   root_fields.push(JsonField.new("stage2", b_null(&mut b)));
   root_fields.push(JsonField.new("stage3", b_null(&mut b)));
   root_fields.push(JsonField.new("stage5c", b_str(&mut b, stage5c)));
+  root_fields.push(JsonField.new("stage5e", b_str(&mut b, "unverified")));
   root_fields.push(JsonField.new("overall", b_str(&mut b, overall.clone())));
   root_fields.push(JsonField.new("conformance", b_str(&mut b, overall.clone())));
   root_fields.push(JsonField.new("conformance_reason", b_str(&mut b, conformance_reason)));
@@ -2911,6 +3612,7 @@ fn simple_output(reason: String) -> Output
   root_fields.push(JsonField.new("stage2", stage2_node));
   root_fields.push(JsonField.new("stage3", stage3_node));
   root_fields.push(JsonField.new("stage5d", b_str(&mut b, "fail")));
+  root_fields.push(JsonField.new("stage5e", b_str(&mut b, "fail")));
   root_fields.push(JsonField.new("overall", overall_node));
   root_fields.push(JsonField.new("conformance", conformance_node));
   let root = b_obj(&mut b, root_fields);

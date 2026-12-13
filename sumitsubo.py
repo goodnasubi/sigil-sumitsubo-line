@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sumitsubo 段2・段3・段5b・段5c・段5d 駆動 CLI（薄い駆動部）。
+"""Sumitsubo 段2・段3・段5b・段5c・段5d・段5e 駆動 CLI（薄い駆動部）。
 
 仕様 JSON（part_type: l_bracket / flat_panel）から板金部品を生成し、STEP/STL/DXF を宣言フォルダへ
 書き出し、書き出した STEP を読み戻して測定し、宣言公差・干渉・製造条件と
@@ -21,6 +21,11 @@
   3. worker.py（build123d、別プロセス）を単発起動し、生成〜書き出し〜
      読み戻し測定を1起動に束ねる（ADR 0003）。
   4. judge.sigil で測定値と宣言を照合し、最終 JSON を出す。
+     仕様に pmi 宣言がある場合だけ、寸法公差・幾何公差・データム・
+     材料・検証特性を AP242 意味的PMIとして書き出し、読み戻して
+     judge.sigil が項目ごとに照合する（段5e、ADR 0006 決定7・
+     未決定事項3の決定。宣言の無い仕様とアセンブリは AP214 のまま）。
+     注記自由文と図形PMIは書けず、要求された場合は未検証になる。
 
 宣言フォルダ（effects.writes[].dir）は現在の作業ディレクトリからの
 相対パスとして解釈する。生成ファイル名は <部品名>.<形式>。
@@ -206,7 +211,7 @@ def generation_params(spec, resolved_catalog=None):
     else:
         density = spec.get("material", {}).get("density_g_cm3")
     ref = catalog_ref(spec)
-    return {
+    params = {
         "part_type": part_type,
         "length_mm": length_mm,
         "width_mm": width_mm,
@@ -220,6 +225,25 @@ def generation_params(spec, resolved_catalog=None):
         "holes": holes,
         "keepout_box_mm": spec.get("clearance", {}).get("keepout_box_mm"),
     }
+    # 段5e: pmi 宣言がある場合だけ、宣言の写しをワーカーへ渡す。
+    # 宣言が無い仕様の生成パラメータは従来どおり（AP214）で変えない。
+    pmi_decl = spec.get("pmi")
+    if isinstance(pmi_decl, dict):
+        params["pmi"] = {
+            "dimensions": spec.get("dimensions", []) or [],
+            "thickness": spec.get("material", {}).get("thickness_mm"),
+            "holes": spec.get("holes", []) or [],
+            "datums": spec.get("datums", []) or [],
+            "geometric_tolerances":
+                spec.get("geometric_tolerances", []) or [],
+            "material": {
+                "name": spec.get("material", {}).get("name"),
+                "density_g_cm3": density,
+            },
+            "notes": pmi_decl.get("notes", []) or [],
+            "graphical": bool(pmi_decl.get("graphical", False)),
+        }
+    return params
 
 
 

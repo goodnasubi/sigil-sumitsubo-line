@@ -37,6 +37,7 @@
 | `effects.machine_send` | 必須 | 真偽 | 製造機への直接送信。真の場合は人間の承認境界が必須（ADR 0001 決定 7） |
 | `datums` | 任意 | 一覧 | データム宣言 `{id, feature}`（段5d、ADR 0006 決定5）。`feature` は型が定める名前つき形状要素（例 `base.bottom`、`hole:mount_holes`） |
 | `geometric_tolerances` | 任意 | 一覧 | 幾何公差宣言 `{id, kind, feature, value_mm, datums, zone}`（段5d）。種類は平面度・平行度・直角度・位置度・同軸度の5種。現物が公差内かは製造後検査の領域で未検証と明示する |
+| `pmi` | 任意 | オブジェクト | AP242意味的PMIの明示宣言（段5e、ADR 0006 決定7）。存在自体が宣言で、`{}` でよい。許可キーは `notes`（注記自由文の配列）と `graphical`（図形PMI要求の真偽）のみ。宣言仕様だけSTEPをAP242で書き出し、宣言なしとアセンブリはAP214のまま。`effects.writes` への `step` 宣言が必須。注記・図形PMIは書けず、要求したら未検証 |
 
 規則:
 
@@ -63,6 +64,7 @@
   0以下になる宣言を矛盾として弾きます。位置座標にはこの制約を
   適用しません（原点近くでは位置公差が座標値より大きくてよいため）。
 - 幾何公差は `datums`／`geometric_tolerances` で表します（段5d、§4）。公差値は正の大きさ（mm）で、位置度・同軸度は直径公差域（`zone: diameter`）を明示します。
+- 寸法公差の `tol_minus` は非負の大きさです。AP242 PMIへは非負で渡し、STEPテキストの `TOLERANCE_VALUE` の `lower_bound` が `-tol_minus` になることを別経路で照合します（段5e、§4）。
 
 ## 3. 宣言例（板金ブラケット、構文は未決定のイメージ）
 
@@ -305,6 +307,60 @@ part mounting_bracket {
 - 正常例は `examples/mounting_bracket_geometric.json`、壊した例は
   `examples/invalid_geometric_position_mismatch.json`（位置度の等価違反）と
   `examples/invalid_geometric_unknown_feature.json`（存在しない形状要素）です。
+
+段5eのAP242意味的PMI（ADR 0006 決定7・決定8の5e行、未決定事項3の決定）:
+
+- `pmi` は部品仕様の任意トップレベル項目で、存在自体がAP242意味的
+  PMIの明示宣言です。形は `"pmi": {}`、`"pmi": {"notes": ["..."]}`、
+  `"pmi": {"graphical": true}` のいずれかで、許可キーは `notes` と
+  `graphical` のみです（未知キーは段1で理由付き不合格）。`notes` は
+  空でない文字列の配列、`graphical` は真偽です。`pmi` 宣言には
+  `effects.writes` への `step` 書き出し宣言が必須です。アセンブリ
+  仕様に `pmi` は宣言できません（未知項目として弾かれます）。
+- 書き出し先の決定（未決定事項3）: `pmi` 宣言仕様だけAP242
+  （`FILE_SCHEMA` は `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`）で
+  書き出し、宣言なし仕様とアセンブリは従来どおりAP214のままです。
+  仕様に書いていない出力形式変更はしません。
+- 書ける項目（実測、OCCT 8.0.1）: 宣言寸法と板厚の寸法公差
+  （板厚はサイズ寸法でなく2面間の線形距離寸法。付着面対応は
+  `l_bracket` が `flange_length`: `end.x0`–`end.x1`、
+  `flange_width`: `base.front`–`wall.outer`、`height`:
+  `base.bottom`–`wall.top`、板厚: `base.bottom`–`base.top`。
+  `flat_panel` が `length`: `panel.edge_x0`–`panel.edge_x1`、
+  `width`: `panel.edge_y0`–`panel.edge_y1`、板厚:
+  `panel.bottom`–`panel.top`）、穴径（穴グループごとに各中心の
+  円筒面へ直径寸法1件）、幾何公差5種（付着先が平面なら1件、
+  穴グループなら穴ごとに1件。位置度・同軸度は直径公差域、
+  データム参照は宣言順）、データム（平面は1件、穴グループは全穴面を
+  持つパターンデータム1件）、材料名と密度（直接宣言または材料
+  カタログ解決値。密度は単位なしの比 `POSITIVE_RATIO_MEASURE` で
+  書かれ、単位g/cm³は仕様の規約で補います）、検証特性
+  （生成時の体積・重心）。
+- 照合（`scope=stage5e`、必須）: 読み戻し項目ごとに種類・値・
+  許容差・公差域・データム参照の順序・付着面幾何（平面は同一平面、
+  円筒は中心と径）を仕様と照合し、項目数で余分なPMIも検出します。
+  検証特性は読み戻し形状の再測定（体積・重心）と照合します。
+  許容差符号はSTEPテキストの `TOLERANCE_VALUE` の
+  `(lower_bound, upper_bound)` が `(-tol_minus, tol_plus)` の集合と
+  一致することを別経路で照合します。結果JSONには `stage5e`、
+  `pmi`（宣言の写し）、`pmi_readback`（読み戻し項目）が出ます。
+  `pmi` 未宣言の場合は `stage5e` が `unverified` で、PMI検査は
+  任意（`scope=optional`）の未検証と表示し、総合判定は落としません。
+- 書けない項目・未検証の範囲: 注記自由文（`pmi.notes`）はOCCT XDE
+  ではSTEPに書けないため、要求されたら `pmi_notes`
+  （`scope=stage5e`）が `unverified` になり総合も未検証になります
+  （正本は仕様JSONに置き、段4マニフェストに含めます）。図形PMI
+  （人が見る寸法線・枠）は書いていません。`pmi.graphical: true` の
+  要求は `pmi_graphical`（`scope=stage5e`）が未検証になり、要求が
+  無い場合も書いていない旨を任意の未検証で明示します。付着面対応の
+  無い寸法id、密度未宣言時の材料（0で代用しません）も未検証です。
+  他の読み手（NIST STEP File Analyzer等）での解釈は未検証として
+  任意の未検証チェックで明示します。アセンブリのAP242往復と
+  アセンブリ内部品へのPMIも未検証です（アセンブリ結果の
+  `stage5e` は `unverified`）。
+- 正常例は `examples/mounting_bracket_pmi.json`、壊した例は
+  `examples/invalid_pmi_unknown_key.json`（未知キー）と
+  `examples/invalid_pmi_no_step.json`（step書き出し宣言なし）です。
 
 ## 5. アセンブリ仕様（段5c、ADR 0006 決定2・3・4）
 
