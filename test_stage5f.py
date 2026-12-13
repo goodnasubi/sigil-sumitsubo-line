@@ -332,6 +332,16 @@ def main():
               and cs.get("shaft_steps", {}).get("status") == "fail",
               f"code={code} {cs.get('shaft_steps')}")
 
+        def step_z0_within_tol(spec):
+            # 段長さ公差内のずれ（25.05/14.95）では開始位置も適合とする
+            spec["steps"][0]["length_mm"]["nominal"] = 25.05
+            spec["steps"][1]["length_mm"]["nominal"] = 14.95
+        code, out = judge_swap("e-step-z0", shaft, step_z0_within_tol)
+        cs = checks_by_id(out)
+        check("e-step-z0: 段長さ公差内の開始位置ずれは shaft_steps pass",
+              cs.get("shaft_steps", {}).get("status") == "pass",
+              f"code={code} {cs.get('shaft_steps')}")
+
         def fit_deviation_shift(spec):
             spec["steps"][0]["diameter_mm"]["upper_deviation_mm"] = -0.006
         code, out = judge_swap("e-fit-deviation", shaft, fit_deviation_shift)

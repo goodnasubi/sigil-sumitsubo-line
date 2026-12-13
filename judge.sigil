@@ -1663,6 +1663,10 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         step_problem = "steps の長さ合計が overall_length の基本寸法と一致しない";
       }
       let mut si2 = 0;
+      let mut cum_len_plus = 0.0;
+      let mut cum_len_minus = 0.0;
+      let mut prev_z_max = 0.0;
+      let mut has_prev_z = false;
       while si2 < step_ids.len() {
         let sid = j_str_at(&step_ids, si2);
         let named = j_find_named(&mn, readback, cat("shaft:", sid.clone()));
@@ -1690,20 +1694,30 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
             if !within_tol(z_max - z_min, float_at(&step_len_nom, si2), float_at(&step_len_plus, si2), float_at(&step_len_minus, si2)) && step_problem == "" {
               step_problem = cat("測定した段長さが宣言公差の外である: shaft:", sid.clone());
             }
-            if fabs(z_min - float_at(&step_z0, si2)) > 0.001 && step_problem == "" {
-              step_problem = cat("測定した段の開始位置（z）が段長さの積み上げと一致しない: shaft:", sid.clone());
+            // 開始位置の許容範囲には先行段の長さ公差を積み上げる
+            // （各段長さが公差内なら開始位置のずれも適合とする）。
+            if (z_min < float_at(&step_z0, si2) - cum_len_minus - eps()
+              || z_min > float_at(&step_z0, si2) + cum_len_plus + eps()) && step_problem == "" {
+              step_problem = cat("測定した段の開始位置（z）が先行段の長さ公差を積み上げた範囲の外である: shaft:", sid.clone());
             }
+            if has_prev_z && fabs(z_min - prev_z_max) > 0.001 && step_problem == "" {
+              step_problem = cat("測定した段が隣接段と連続していない: shaft:", sid.clone());
+            }
+            prev_z_max = z_max;
+            has_prev_z = true;
             let center = field_idx(&mn, axis, "center_mm");
             if (fabs(arr_num(&mn, center, 0) - max_step_nom / 2.0) > 0.001 || fabs(arr_num(&mn, center, 1) - max_step_nom / 2.0) > 0.001) && step_problem == "" {
               step_problem = cat("測定した段軸の中心がシャフト中心と一致しない: shaft:", sid.clone());
             }
           }
         }
+        cum_len_plus = cum_len_plus + float_at(&step_len_plus, si2);
+        cum_len_minus = cum_len_minus + float_at(&step_len_minus, si2);
         si2 = si2 + 1;
       }
     }
     if step_problem == "" {
-      add_jcheck(&mut checks, "shaft_steps", "pass", "stage2", "測定した段ごとの径がはめあい偏差帯内、段長さと開始位置が宣言と一致する", steps_measured, steps_declared);
+      add_jcheck(&mut checks, "shaft_steps", "pass", "stage2", "測定した段ごとの径がはめあい偏差帯内、段長さが宣言公差内、開始位置が先行段の公差積み上げ範囲内で隣接段と連続する", steps_measured, steps_declared);
     } else {
       add_jcheck(&mut checks, "shaft_steps", "fail", "stage2", step_problem.clone(), steps_measured, steps_declared);
     }
