@@ -3341,6 +3341,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           allowed.push("value_mm");
           allowed.push("datums");
           allowed.push("zone");
+          allowed.push("angle_deg");
           check_unknown(&nodes, item, &allowed, "geometric_tolerances[]", &mut unknown_problems);
           let gid = expect_string(&nodes, item, "id", "geometric_tolerances[]", &mut type_problems);
           let gkind = expect_string(&nodes, item, "kind", "geometric_tolerances[]", &mut type_problems);
@@ -3358,9 +3359,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           } else {
             geo_tol_keys.push(tol_key);
           }
-          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity";
+          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout";
           if !known_kind {
-            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity）"))));
+            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout。輪郭度 profile_of_a_line/profile_of_a_surface は理論寸法の宣言設計が未決のため未対応）"))));
           }
           // 公差値
           let value_idx = field_idx(&nodes, item, "value_mm");
@@ -3390,6 +3391,24 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
             if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind != "hole" {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の付着先は円筒形状（穴・段・外周）でなければならない: ", gfeature.clone())));
             }
+            if (gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && fkind != "hole" {
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の付着先は円筒形状（穴・段・外周）でなければならない: ", gfeature.clone())));
+            }
+          }
+          // 理論角度（傾斜度のみ。0 < angle_deg <= 90）
+          let angle_idx = field_idx(&nodes, item, "angle_deg");
+          if gkind == "angularity" {
+            if angle_idx < 0 || !is_num(&nodes, angle_idx) {
+              type_problems.push(cat("geometric_tolerances ", cat(gid.clone(), ".angle_deg は数値でなければならない")));
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（傾斜度）には angle_deg（理論角度、度）の数値宣言が必要"));
+            } else {
+              let adeg = get_num(&nodes, angle_idx);
+              if adeg <= 0.0 || adeg > 90.0 {
+                geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（傾斜度）の angle_deg は 0 より大きく 90 以下でなければならない"));
+              }
+            }
+          } else if angle_idx >= 0 {
+            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " の kind には angle_deg を宣言できない（傾斜度のみ）"));
           }
           // 公差域の形: 位置度・同軸度は直径公差域を明示する
           let zone_idx = field_idx(&nodes, item, "zone");
@@ -3430,7 +3449,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
             if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && ref_ids.len() != 0 {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（真直度・真円度・円筒度の形状公差）にはデータムを宣言できない"));
             }
-            if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality") && ref_ids.len() != 1 {
+            if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && ref_ids.len() != 1 {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " にはデータムがちょうど1つ必要"));
             }
             if gkind == "position" && (ref_ids.len() < 1 || ref_ids.len() > 3) {
@@ -3465,8 +3484,11 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
                     if gkind == "perpendicularity" && dkind2 != "plane" && dkind2 != "hole" {
                       geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone())));
                     }
-                    if gkind == "coaxiality" && dkind2 != "hole" {
-                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは軸（穴・段・外周）でなければならない: ", ref_id.clone())));
+                    if (gkind == "coaxiality" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && dkind2 != "hole" {
+                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは軸（穴・段・外周）でなければならない（対称度の中心面データムは段6gでは未対応）: ", ref_id.clone())));
+                    }
+                    if gkind == "angularity" && dkind2 != "plane" && dkind2 != "hole" {
+                      geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" のデータムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone())));
                     }
                   }
                 }
