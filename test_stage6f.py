@@ -131,8 +131,8 @@ class FormTolerances(unittest.TestCase):
         self.assert_declaration_rejected(spec, "重複")
 
     def test_out_of_scope_kinds_still_unsupported(self):
-        for kind in ("angularity", "symmetry", "circular_runout", "total_runout",
-                     "profile_of_a_line", "profile_of_a_surface"):
+        # 段6g で傾斜度・対称度・振れは対応済み。輪郭度だけが未対応のまま残る。
+        for kind in ("profile_of_a_line", "profile_of_a_surface"):
             with self.subTest(kind=kind):
                 spec = copy.deepcopy(self.spec)
                 self.tolerance(spec, "step2_straightness")["kind"] = kind

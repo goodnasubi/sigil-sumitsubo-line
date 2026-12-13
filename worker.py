@@ -809,6 +809,11 @@ _GEOM_KIND_TO_OCCT = {
     "straightness": "Straightness",
     "circularity": "CircularityOrRoundness",
     "cylindricity": "Cylindricity",
+    # 段6g: 傾斜度・対称度・円周振れ・全振れ（データム必須）
+    "angularity": "Angularity",
+    "symmetry": "Symmetry",
+    "circular_runout": "CircularRunout",
+    "total_runout": "TotalRunout",
 }
 _GEOM_OCCT_TO_KIND = {v: k for k, v in _GEOM_KIND_TO_OCCT.items()}
 

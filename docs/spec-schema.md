@@ -371,8 +371,10 @@ part mounting_bracket {
   （`flatness`、⏥）・平行度（`parallelism`、∥）・直角度
   （`perpendicularity`、⊥）・位置度（`position`、⌖）・同軸度
   （`coaxiality`、◎）の5種に、段6fで真直度（`straightness`、―）・
-  真円度（`circularity`、○）・円筒度（`cylindricity`、⌭）を加えた8種です
-  （[段6f](#段6f-幾何公差の種類拡張)）。それ以外の種類は未対応として段1で
+  真円度（`circularity`、○）・円筒度（`cylindricity`、⌭）、段6gで傾斜度
+  （`angularity`、∠）・対称度（`symmetry`、⌯）・円周振れ（`circular_runout`、↗）・
+  全振れ（`total_runout`、↗↗）を加えた12種です
+  （[段6f](#段6f-幾何公差の種類拡張)・[段6g](#段6g-幾何公差の種類拡張2)）。それ以外（輪郭度）の種類は未対応として段1で
   理由付きで弾きます。平面度にはデータムを宣言できません。平行度・
   直角度・同軸度にはデータムがちょうど1つ、位置度には1〜3つ必要です。
   平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴・軸要素、
@@ -691,6 +693,44 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
 - 現物が公差内かは製造後検査の領域で、`geometric_tolerance_physical`（unverified, optional）が
   引き続き未検証と示します。傾斜度・対称度・振れ・輪郭度は未対応で、段1が「未対応の種類」として
   弾きます。
+
+## 段6g 幾何公差の種類拡張2
+
+`geometric_tolerances[]` の `kind` に `angularity`（傾斜度）・`symmetry`（対称度）・
+`circular_runout`（円周振れ）・`total_runout`（全振れ）を加えます。形は
+`{id, kind, feature, value_mm, datums}` で、傾斜度だけ理論角度 `angle_deg`（度）が加わります。
+正常例は [round_flange_orientation_runout.json](../examples/round_flange_orientation_runout.json) です。
+
+```json
+{"id":"top_angularity","kind":"angularity","feature":"flange.top","value_mm":0.1,"angle_deg":90,"datums":["B"]}
+{"id":"bolt_symmetry","kind":"symmetry","feature":"hole:bolt_holes","value_mm":0.2,"datums":["B"]}
+{"id":"outer_circular_runout","kind":"circular_runout","feature":"flange.outer","value_mm":0.05,"datums":["B"]}
+{"id":"outer_total_runout","kind":"total_runout","feature":"flange.outer","value_mm":0.08,"datums":["B"]}
+```
+
+- 4種ともデータムがちょうど1つ必要です。`zone` は宣言できません。`value_mm` は正の数値です。
+- `angle_deg` は傾斜度にだけ必須で、0 より大きく 90 以下の数値です（他の種類に書くと不合格）。
+  角度は付着先とデータムのなす鋭角で、面どうし・軸どうしは法線どうし・軸どうしの角度、
+  面と軸は軸と面のなす角です。
+- 傾斜度の付着先は平面または円筒形状、データムは平面または軸要素（`hole:<穴id>`・`shaft:<段id>`・
+  `flange.outer`・`spacer.outer`）です。対称度・円周振れ・全振れの付着先は円筒形状、データムは
+  軸要素に限ります（平面などは理由付きで不合格）。対称度の中心面データムは、中心面を宣言できる
+  名前つき形状要素が現在の型に無いため未対応です。
+- 判定のモデル上検査（`geometric_tolerance:<id>`）は公称形状との整合を見ます。傾斜度は測定した
+  付着先とデータムの公称の角度が `angle_deg` と一致すること、対称度は付着先の穴軸群がデータム軸と
+  平行で、各軸にデータム軸について反対側の同位置の軸が対になること（点対称。軸がデータム軸上なら自身と
+  対）、円周振れ・全振れは付着先の軸がデータム軸と同軸であることです。対称度の位置は軸が z 軸に平行な
+  円筒（現在の全部品型）の xy 座標で比べます。宣言の写し（`angle_deg` を含む）は結果JSONの
+  `geometric_tolerances` に入ります。
+- `pmi` 宣言があるとき（AP242）は、STEPの `ANGULARITY_TOLERANCE`・`SYMMETRY_TOLERANCE`・
+  `CIRCULAR_RUNOUT_TOLERANCE`・`TOTAL_RUNOUT_TOLERANCE` として書き出して読み戻し、
+  `pmi_geometric_tolerance:<id>` が種類・値・公差域・データム参照・付着面を照合します
+  （改変STEPは不合格）。**`angle_deg` はOCCTの幾何公差オブジェクトに保持欄が無くSTEPに書けない**ため、
+  `pmi_theoretical_angle:<id>`（unverified, optional）がPMI照合の対象外で未検証と示します。
+  `pmi` が無ければAP214のままで、モデル上検査だけを行います。
+- 現物が公差内かは製造後検査の領域で、`geometric_tolerance_physical`（unverified, optional）が
+  引き続き未検証と示します。輪郭度（`profile_of_a_line`・`profile_of_a_surface`）は理論寸法の宣言設計が
+  別途必要なため範囲外で、段1が「未対応の種類」として理由付きで弾きます。
 
 ## 段6d ナットとワッシャー
 

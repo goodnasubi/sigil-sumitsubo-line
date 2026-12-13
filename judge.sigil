@@ -2555,12 +2555,12 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       let gfeature = get_str(&sn, field_idx(&sn, tol, "feature"));
       let gvalue = num_field(&sn, tol, "value_mm");
       let mut problems = empty_strings();
-      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity";
+      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout";
       if gid == "" {
         problems.push("geometric_tolerances に id が無いか空の要素がある");
       }
       if !known_kind {
-        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity）")));
+        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout。輪郭度は未対応）")));
       }
       if !is_num(&sn, field_idx(&sn, tol, "value_mm")) || gvalue <= 0.0 {
         problems.push("value_mm は正の数値でなければならない");
@@ -2568,8 +2568,19 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
         problems.push("zone: diameter（直径公差域）の明示が必要");
       }
-      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && field_idx(&sn, tol, "zone") >= 0 {
-        problems.push("zone は位置度・同軸度専用であり、形状公差（真直度・真円度・円筒度）には宣言できない");
+      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && field_idx(&sn, tol, "zone") >= 0 {
+        problems.push("zone は位置度・同軸度専用であり、この kind（形状公差・傾斜度・対称度・振れ）には宣言できない");
+      }
+      let angle_idx = field_idx(&sn, tol, "angle_deg");
+      let decl_angle = num_field(&sn, tol, "angle_deg");
+      if gkind == "angularity" {
+        if !is_num(&sn, angle_idx) {
+          problems.push("傾斜度には angle_deg（理論角度、度）の数値宣言が必要");
+        } else if decl_angle <= 0.0 || decl_angle > 90.0 {
+          problems.push("傾斜度の angle_deg は 0 より大きく 90 以下でなければならない");
+        }
+      } else if angle_idx >= 0 {
+        problems.push("angle_deg は傾斜度のみに宣言できる");
       }
       let fkind = j_feature_kind(part_type.clone(), gfeature.clone(), &geo_hole_ids, &step_ids);
       if fkind == "" {
@@ -2581,7 +2592,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         if (gkind == "position" || gkind == "coaxiality") && fkind != "hole" {
           problems.push(cat("付着先は穴（hole:<穴id>）でなければならない: ", gfeature.clone()));
         }
-        if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind != "hole" {
+        if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && fkind != "hole" {
           problems.push(cat("付着先は円筒形状（穴・段・外周）でなければならない: ", gfeature.clone()));
         }
       }
@@ -2629,8 +2640,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
             if gkind == "perpendicularity" && dkind != "plane" && dkind != "hole" {
               problems.push(cat("データムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone()));
             }
-            if gkind == "coaxiality" && dkind != "hole" {
-              problems.push(cat("データムは軸（穴・段・外周）でなければならない: ", ref_id.clone()));
+            if (gkind == "coaxiality" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && dkind != "hole" {
+              problems.push(cat("データムは軸（穴・段・外周）でなければならない（対称度の中心面データムは段6gでは未対応）: ", ref_id.clone()));
+            }
+            if gkind == "angularity" && dkind != "plane" && dkind != "hole" {
+              problems.push(cat("データムは平面か軸（穴・段・外周）でなければならない: ", ref_id.clone()));
             }
           }
           datum_feature_names.push(dfeature);
@@ -2645,7 +2659,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && ref_items.len() != 0 {
           problems.push("真直度・真円度・円筒度の形状公差にはデータムを宣言できない");
         }
-        if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality") && ref_items.len() != 1 {
+        if (gkind == "parallelism" || gkind == "perpendicularity" || gkind == "coaxiality" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && ref_items.len() != 1 {
           problems.push("データムがちょうど1つ必要");
         }
         if gkind == "position" && (ref_items.len() < 1 || ref_items.len() > 3) {
@@ -2860,15 +2874,124 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
               hi4 = hi4 + 1;
             }
           }
-          if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity") && fkind == "hole" && f_axes.len() == 0 {
+          if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && fkind == "hole" && f_axes.len() == 0 {
             problems.push("付着先の円筒の軸を実形状から特定できなかった");
           }
-          if gkind == "coaxiality" && fkind == "hole" && datum_meas_nodes.len() == 1 {
+          // 段6g: 傾斜度。付着先とデータムの公称の角度が angle_deg と一致するか。
+          // 面どうし・軸どうしは法線どうし／軸どうしの鋭角、面と軸は軸と面のなす角。
+          if gkind == "angularity" && datum_meas_nodes.len() == 1 && is_num(&sn, angle_idx) {
+            let dm = int_at(&datum_meas_nodes, 0);
+            if dm >= 0 {
+              let d_axes = arr_items(&mn, field_idx(&mn, dm, "axes"));
+              let d_is_axis = get_str(&mn, field_idx(&mn, dm, "kind")) == "hole_group";
+              let f_is_axis = fkind == "hole";
+              let mut expected = j_cos_deg(decl_angle);
+              if f_is_axis != d_is_axis {
+                expected = j_cos_deg(90.0 - decl_angle);
+              }
+              let mut d_vec = field_idx(&mn, dm, "normal");
+              let mut d_ok = true;
+              if d_is_axis {
+                if d_axes.len() == 0 {
+                  d_ok = false;
+                  problems.push("傾斜度のデータム軸が測定できていない");
+                } else {
+                  d_vec = field_idx(&mn, int_at(&d_axes, 0), "axis_direction");
+                }
+              }
+              let mut f_vecs = empty_ints();
+              if f_is_axis {
+                if f_axes.len() == 0 {
+                  problems.push("傾斜度の付着先の軸が測定できていない");
+                }
+                let mut ai = 0;
+                while ai < f_axes.len() {
+                  f_vecs.push(field_idx(&mn, int_at(&f_axes, ai), "axis_direction"));
+                  ai = ai + 1;
+                }
+              } else {
+                f_vecs.push(f_normal);
+              }
+              let mut worst_gap = 0.0 - 1.0;
+              let mut vi = 0;
+              while vi < f_vecs.len() && d_ok {
+                let dot_v = fabs(j_vec_dot(&mn, int_at(&f_vecs, vi), d_vec));
+                let gap = fabs(dot_v - expected);
+                if gap > worst_gap {
+                  worst_gap = gap;
+                  relation_dot = dot_v;
+                  has_relation_dot = true;
+                }
+                vi = vi + 1;
+              }
+              if worst_gap > 0.000001 {
+                problems.push("傾斜度の付着先とデータムの公称の角度が宣言 angle_deg と一致しない");
+              }
+            }
+          }
+          // 段6g: 対称度。データム軸まわりに、付着先の穴軸群が反対側の同位置の軸と対になるか。
+          if gkind == "symmetry" && fkind == "hole" && datum_meas_nodes.len() == 1 {
+            let dm = int_at(&datum_meas_nodes, 0);
+            if dm >= 0 {
+              let d_axes = arr_items(&mn, field_idx(&mn, dm, "axes"));
+              if d_axes.len() != 1 {
+                problems.push("対称度のデータム軸が1本に定まらない");
+              } else {
+                let ddir = field_idx(&mn, int_at(&d_axes, 0), "axis_direction");
+                let dcen = field_idx(&mn, int_at(&d_axes, 0), "center_mm");
+                let mut ai = 0;
+                while ai < f_axes.len() {
+                  let fdir = field_idx(&mn, int_at(&f_axes, ai), "axis_direction");
+                  let fcen = field_idx(&mn, int_at(&f_axes, ai), "center_mm");
+                  let dot_v = fabs(j_vec_dot(&mn, fdir, ddir));
+                  if !has_relation_dot || dot_v < relation_dot {
+                    relation_dot = dot_v;
+                  }
+                  has_relation_dot = true;
+                  if dot_v < 0.999999 {
+                    problems.push("対称度の付着先の穴軸がデータム軸と公称で平行でない");
+                  }
+                  let mirror_x = 2.0 * arr_num(&mn, dcen, 0) - arr_num(&mn, fcen, 0);
+                  let mirror_y = 2.0 * arr_num(&mn, dcen, 1) - arr_num(&mn, fcen, 1);
+                  let mut best = 0.0 - 1.0;
+                  let mut aj = 0;
+                  while aj < f_axes.len() {
+                    let ocen = field_idx(&mn, int_at(&f_axes, aj), "center_mm");
+                    let ex = arr_num(&mn, ocen, 0) - mirror_x;
+                    let ey = arr_num(&mn, ocen, 1) - mirror_y;
+                    let dist = j_sqrt(ex * ex + ey * ey);
+                    if best < 0.0 || dist < best {
+                      best = dist;
+                    }
+                    aj = aj + 1;
+                  }
+                  if best >= 0.0 {
+                    has_center_dev = true;
+                    if best > max_center_dev {
+                      max_center_dev = best;
+                    }
+                    if best > 0.00001 {
+                      problems.push("対称度の付着先の穴軸に、データム軸について反対側の同位置の穴軸が無い");
+                    }
+                  }
+                  ai = ai + 1;
+                }
+              }
+            }
+          }
+          if (gkind == "coaxiality" || gkind == "circular_runout" || gkind == "total_runout") && fkind == "hole" && datum_meas_nodes.len() == 1 {
+            let mut axis_label = "同軸度";
+            if gkind == "circular_runout" {
+              axis_label = "円周振れ";
+            }
+            if gkind == "total_runout" {
+              axis_label = "全振れ";
+            }
             let dm = int_at(&datum_meas_nodes, 0);
             if dm >= 0 {
               let d_axes = arr_items(&mn, field_idx(&mn, dm, "axes"));
               if f_axes.len() == 0 || f_axes.len() != d_axes.len() {
-                problems.push("同軸度の付着先とデータムの穴軸数が一致しない");
+                problems.push(cat(axis_label.clone(), "の付着先とデータムの穴軸数が一致しない"));
               }
               let mut ai = 0;
               while ai < f_axes.len() {
@@ -2899,7 +3022,7 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
                   }
                   has_relation_dot = true;
                   if best > 0.000001 || best_dot < 0.999999 {
-                    problems.push("同軸度の付着先の穴軸がデータム穴軸と公称で同軸でない");
+                    problems.push(cat(axis_label.clone(), "の付着先の穴軸がデータム穴軸と公称で同軸でない"));
                   }
                 }
                 ai = ai + 1;
@@ -3502,6 +3625,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         add_jcheck(&mut checks, check_id, "pass", "stage5e", "幾何公差（種類・値・公差域・データム参照・付着面）がAP242 PMIに書かれ読み戻しで一致する", measured_node, declared_node);
       } else {
         add_jcheck(&mut checks, check_id, "fail", "stage5e", "宣言幾何公差に一致するAP242 PMI項目（種類・値・公差域・データム参照・付着面）が読み戻しにそろっていない", measured_node, declared_node);
+      }
+      if gkind == "angularity" {
+        let ang_m = b_null(&mut b);
+        let ang_d = copy_node(&mut b, &sn, decl);
+        add_jcheck(&mut checks, cat("pmi_theoretical_angle:", geo_id.clone()), "unverified", "optional", "傾斜度の理論角度 angle_deg はOCCT XDEの幾何公差オブジェクトに保持欄が無くSTEPに書けないため、PMI照合の対象外で未検証（角度の公称整合は geometric_tolerance:<id> のモデル上検査で行う）", ang_m, ang_d);
       }
       pmi_geo_i = pmi_geo_i + 1;
     }
