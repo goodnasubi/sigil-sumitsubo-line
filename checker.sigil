@@ -2210,11 +2210,20 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   finish_check(&mut checks, "units", "stage1", &unit_problems, "単位は length=mm/angle=deg");
   let ap242 = field_idx(&nodes, root, "ap242");
   if ap242 >= 0 {
-    let allowed = empty_strings();
+    let mut allowed = empty_strings();
+    allowed.push("fasteners");
     if node_kind(&nodes, ap242) != 6 {
-      effect_problems.push("ap242 は空オブジェクトで宣言する");
+      effect_problems.push("ap242 はオブジェクトで宣言する（空、または fasteners:true）");
     } else {
       check_unknown(&nodes, ap242, &allowed, "ap242", &mut effect_problems);
+      let fastener_flag = field_idx(&nodes, ap242, "fasteners");
+      if fastener_flag >= 0 {
+        if node_kind(&nodes, fastener_flag) != 1 || !get_bool(&nodes, fastener_flag) {
+          effect_problems.push("ap242.fasteners は true のみ指定できる（型違い・false は拒否）");
+        } else if arr_items(&nodes, field_idx(&nodes, root, "fasteners")).len() == 0 {
+          effect_problems.push("ap242.fasteners には fasteners の宣言が必要");
+        }
+      }
     }
     if !contains_str(&write_formats, "step") {
       effect_problems.push("ap242 には effects.writes の step 宣言が必要");

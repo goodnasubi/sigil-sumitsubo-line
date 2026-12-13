@@ -635,10 +635,38 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   読み戻し形状の配置を宣言と比較します。平行移動は各軸 0.001 mm、
   回転は単位四元数の各成分 0.000001 以内（全成分の符号反転を許容）を
   実装上の許容差とします。以上の不一致は総合不合格です。
-- 締結部品とkeepout箱は占有検査専用です。締結部品の参照・配置、
+- 締結部品とkeepout箱は占有検査専用です。締結部品の参照・配置は `{}` では往復せず、
+  `fasteners:true`（[段6e](#段6e-締結部品のap242往復)）で任意に往復します。
   アセンブリ内部品と締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
   書き出しと読み戻しは同じOCCTを使い、他の読み手での解釈は未検証です。
   これらの限界は任意の未検証チェックで示します。
+
+## 段6e 締結部品のAP242往復
+
+`"ap242": {"fasteners": true}` は、段6cの `ap242` 宣言に締結部品の往復を加えます。
+キーは `fasteners` だけで、値は真偽値 `true` に限ります。未知キー・文字列や数値・`false`・
+トップレベル `fasteners[]` が無い宣言は段1で不合格です。`{}` は段6cのままで
+締結部品は書き出さず、`ap242_fasteners` は unverified です。AP214のSTEPでは
+往復できず不合格です。正常例は [assembly_ap242_fasteners.json](../examples/assembly_ap242_fasteners.json) です。
+
+- 書き出すのは規格品ではなく、宣言した占有形状（ボルトは頭部と軸部の円柱、ナット・
+  ワッシャーは中空円筒）に宣言配置を与えた製品です。標準値や出典は作りません
+  （出典なしは「出典なし」のまま書きます）。
+- 製品名は `sumitsubo_f_` に JSON 配列 `[instance, {standard, designation, source, occupied}]`
+  の UTF-8 バイト列の十六進表記を付けます。部品の `sumitsubo_` ＋十六進とは `f_` で
+  区別でき、衝突しません。本ツールの符号化規約です。
+- 段5cの往復・干渉・6b・6dの測定は部品と外部STEPだけを対象にし、締結部品の書き出しで
+  結果が変わりません。
+- 項目別の判定（不一致は総合不合格、読み戻せないものは「欠落」）:
+  `ap242_fastener_ref:<instance>:<key>`（standard・designation・source）、
+  `ap242_fastener_occupied:<instance>`（種別・寸法・未知キー・型違い）、
+  `ap242_fastener_shape:<instance>`（読み戻した実形状の体積0.01 mm³、局所座標外形0.001 mm、
+  ソリッド数1）、`ap242_fastener_translation:<instance>`（各軸0.001 mm）、
+  `ap242_fastener_rotation:<instance>`（四元数0.000001、符号反転は許容）。
+  宣言にあって読み戻しに無い締結部品、読み戻しに余分な締結部品は `ap242_fasteners` が不合格です。
+- `ap242_fastener_unwritten`（unverified, optional）は、締結部品のPMI・ねじ山・座面・
+  六角面・他の読み手での解釈が書き出し・測定の対象外であることを示します。
+  `fastener_standard_values`（規格値の正しさ）も未検証のままです。
 
 ## 段6d ナットとワッシャー
 

@@ -4038,6 +4038,156 @@ fn j_rotation_matches(sn: &List<JsonNode>, rotation: Int, mn: &List<JsonNode>, q
   return same || flipped;
 }
 
+fn j_fastener_ap242(sn: &List<JsonNode>, decl: Int, mn: &List<JsonNode>, comps: &List<Int>, b: &mut List<JsonNode>, checks: &mut List<JCheck>) -> Bool
+  intent "段6e。締結部品1件の参照・占有形状・配置・読み戻し実形状を宣言と項目別に照合する"
+  requires none
+  ensures none
+  effects none
+{
+  let name = get_str(&sn, field_idx(&sn, decl, "instance"));
+  let mut comp = -1;
+  let mut ci = 0;
+  while ci < comps.len() {
+    let candidate = int_at(&comps, ci);
+    if get_str(&mn, field_idx(&mn, candidate, "instance")) == name.clone() {
+      comp = candidate;
+    }
+    ci = ci + 1;
+  }
+  let mut all_ok = true;
+  let reference = field_idx(&mn, comp, "fastener");
+  let mut keys = empty_strings();
+  keys.push("standard");
+  keys.push("designation");
+  keys.push("source");
+  let mut ki = 0;
+  while ki < keys.len() {
+    let key = j_str_at(&keys, ki);
+    let m = field_idx(&mn, reference, key.clone());
+    let d = field_idx(&sn, decl, key.clone());
+    let rm = copy_node(&mut b, &mn, m);
+    let rd = copy_node(&mut b, &sn, d);
+    let rid = cat3("ap242_fastener_ref:", name.clone(), cat(":", key.clone()));
+    if node_kind(&mn, m) == 4 && node_kind(&sn, d) == 4 && get_str(&mn, m) == get_str(&sn, d) {
+      add_jcheck(&mut checks, rid, "pass", "stage6e", cat("製品名から読み戻した締結部品参照が宣言と一致: ", key.clone()), rm, rd);
+    } else {
+      all_ok = false;
+      add_jcheck(&mut checks, rid, "fail", "stage6e", cat("締結部品参照が欠落または宣言と不一致: ", key.clone()), rm, rd);
+    }
+    ki = ki + 1;
+  }
+
+  let decl_occ = field_idx(&sn, decl, "occupied");
+  let meas_occ = field_idx(&mn, reference, "occupied");
+  let kind = get_str(&sn, field_idx(&sn, decl_occ, "kind"));
+  let mut dims = empty_strings();
+  if kind == "bolt" {
+    dims.push("shank_diameter_mm");
+    dims.push("shank_length_mm");
+    dims.push("head_diameter_mm");
+    dims.push("head_height_mm");
+  } else {
+    dims.push("outer_diameter_mm");
+    dims.push("inner_diameter_mm");
+    dims.push("thickness_mm");
+  }
+  let mut occ_ok = node_kind(&mn, meas_occ) == 6 && get_str(&mn, field_idx(&mn, meas_occ, "kind")) == kind.clone() && obj_keys(&mn, meas_occ).len() == dims.len() + 1;
+  let mut di = 0;
+  while di < dims.len() {
+    let dim = j_str_at(&dims, di);
+    let e = field_idx(&sn, decl_occ, dim.clone());
+    let m = field_idx(&mn, meas_occ, dim.clone());
+    if !is_num(&sn, e) || !is_num(&mn, m) || fabs(get_num(&mn, m) - get_num(&sn, e)) > 0.000001 {
+      occ_ok = false;
+    }
+    di = di + 1;
+  }
+  let om = copy_node(&mut b, &mn, meas_occ);
+  let od = copy_node(&mut b, &sn, decl_occ);
+  let oid = cat("ap242_fastener_occupied:", name.clone());
+  if occ_ok {
+    add_jcheck(&mut checks, oid, "pass", "stage6e", "読み戻した占有形状の種別と寸法が宣言と一致し、未知の項目も無い", om, od);
+  } else {
+    all_ok = false;
+    add_jcheck(&mut checks, oid, "fail", "stage6e", "占有形状の種別・寸法が欠落または宣言と不一致（未知の項目・型違いを含む）", om, od);
+  }
+
+  // 読み戻した実形状（局所座標）の体積と外形を、宣言寸法から求めた期待値と照らす。
+  let mut shape_ok = num_field(&mn, comp, "solid_count") == 1.0;
+  let mut expected_volume = 0.0;
+  let mut ex = 0.0;
+  let mut ez = 0.0;
+  if kind == "bolt" {
+    let dd = num_field(&sn, decl_occ, "head_diameter_mm");
+    let hh = num_field(&sn, decl_occ, "head_height_mm");
+    let sd = num_field(&sn, decl_occ, "shank_diameter_mm");
+    let sl = num_field(&sn, decl_occ, "shank_length_mm");
+    expected_volume = 3.141592653589793 / 4.0 * (dd * dd * hh + sd * sd * sl);
+    ex = dd;
+    ez = hh + sl;
+  } else {
+    let oo = num_field(&sn, decl_occ, "outer_diameter_mm");
+    let ii = num_field(&sn, decl_occ, "inner_diameter_mm");
+    let tt = num_field(&sn, decl_occ, "thickness_mm");
+    expected_volume = 3.141592653589793 / 4.0 * (oo * oo - ii * ii) * tt;
+    ex = oo;
+    ez = tt;
+  }
+  let bbox = field_idx(&mn, comp, "bbox_size_mm");
+  if !j_numeric_vector(&mn, bbox, 3) || !is_num(&mn, field_idx(&mn, comp, "volume_mm3")) {
+    shape_ok = false;
+  } else {
+    if fabs(arr_num(&mn, bbox, 0) - ex) > 0.001 || fabs(arr_num(&mn, bbox, 1) - ex) > 0.001 || fabs(arr_num(&mn, bbox, 2) - ez) > 0.001 {
+      shape_ok = false;
+    }
+    if fabs(num_field(&mn, comp, "volume_mm3") - expected_volume) > 0.01 {
+      shape_ok = false;
+    }
+  }
+  let sm = copy_node(&mut b, &mn, comp);
+  let sd2 = b_num(&mut b, expected_volume);
+  let sid = cat("ap242_fastener_shape:", name.clone());
+  if shape_ok {
+    add_jcheck(&mut checks, sid, "pass", "stage6e", "読み戻した実形状の体積・局所外形が宣言寸法の占有形状と一致（体積0.01 mm3、外形0.001 mm以内）", sm, sd2);
+  } else {
+    all_ok = false;
+    add_jcheck(&mut checks, sid, "fail", "stage6e", "読み戻した実形状が欠落または宣言寸法の占有形状と不一致（体積・外形・ソリッド数）", sm, sd2);
+  }
+
+  let placement = field_idx(&sn, decl, "placement");
+  let t = field_idx(&mn, comp, "translation_mm");
+  let target = field_idx(&sn, placement, "translation_mm");
+  let mut aligned = j_numeric_vector(&mn, t, 3) && j_numeric_vector(&sn, target, 3);
+  let mut k = 0;
+  while aligned && k < 3 {
+    if fabs(arr_num(&mn, t, k) - arr_num(&sn, target, k)) > 0.001 {
+      aligned = false;
+    }
+    k = k + 1;
+  }
+  let tm = copy_node(&mut b, &mn, t);
+  let td = copy_node(&mut b, &sn, target);
+  let tid = cat("ap242_fastener_translation:", name.clone());
+  if aligned {
+    add_jcheck(&mut checks, tid, "pass", "stage6e", "締結部品の平行移動が各軸0.001 mm以内で一致", tm, td);
+  } else {
+    all_ok = false;
+    add_jcheck(&mut checks, tid, "fail", "stage6e", "締結部品の平行移動が欠落または宣言と不一致", tm, td);
+  }
+  let q = field_idx(&mn, comp, "quaternion");
+  let rotation = field_idx(&sn, placement, "rotation");
+  let qm = copy_node(&mut b, &mn, q);
+  let qd = copy_node(&mut b, &sn, rotation);
+  let qid = cat("ap242_fastener_rotation:", name.clone());
+  if j_rotation_matches(&sn, rotation, &mn, q) {
+    add_jcheck(&mut checks, qid, "pass", "stage6e", "締結部品の読み戻した回転が宣言軸角と一致", qm, qd);
+  } else {
+    all_ok = false;
+    add_jcheck(&mut checks, qid, "fail", "stage6e", "締結部品の回転が欠落または宣言軸角と不一致", qm, qd);
+  }
+  return all_ok;
+}
+
 fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) -> Output
   intent "アセンブリ仕様と測定値を照合し、項目別判定と総合判定を JSON にする"
   requires none
@@ -4288,7 +4438,9 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     let measured_schema = b_str(&mut b, schema.clone());
     let declared_schema = b_bool(&mut b, ap242 >= 0);
     let ap242_keys = obj_keys(&sn, ap242);
-    if node_kind(&sn, ap242) == 6 && ap242_keys.len() == 0 && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
+    let fastener_flag = field_idx(&sn, ap242, "fasteners");
+    let fastener_ap242 = node_kind(&sn, ap242) == 6 && ap242_keys.len() == 1 && j_str_at(&ap242_keys, 0) == "fasteners" && node_kind(&sn, fastener_flag) == 1 && get_bool(&sn, fastener_flag) && fasteners.len() > 0;
+    if node_kind(&sn, ap242) == 6 && (ap242_keys.len() == 0 || fastener_ap242) && step_declared && has_readback && j_has_prefix(schema.clone(), "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF") {
       add_jcheck(&mut checks, "assembly_ap242", "pass", "stage6c", "STEPのFILE_SCHEMAがap242宣言と一致する", measured_schema, declared_schema);
     } else {
       add_jcheck(&mut checks, "assembly_ap242", "fail", "stage6c", "ap242が空オブジェクトでないか、stepの宣言が無いか、AP242の読み戻しを確認できない", measured_schema, declared_schema);
@@ -4369,9 +4521,32 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     }
     let reader_value = b_null(&mut b);
     add_jcheck(&mut checks, "ap242_reader", "unverified", "optional", "書き出し・読み戻しは同じOCCT基盤。他の読み手での解釈は未検証", reader_value, b_null(&mut b));
-    if fasteners.len() > 0 {
+    if fastener_ap242 {
+      let fcomps = arr_items(&mn, field_idx(&mn, readback, "fastener_components"));
+      let mut fall = has_readback;
+      let mut fi = 0;
+      while fi < fasteners.len() {
+        if !j_fastener_ap242(&sn, int_at(&fasteners, fi), &mn, &fcomps, &mut b, &mut checks) {
+          fall = false;
+        }
+        fi = fi + 1;
+      }
+      if fcomps.len() != fasteners.len() {
+        fall = false;
+      }
+      let fcount = b_int(&mut b, fcomps.len());
+      let fdecl = b_int(&mut b, fasteners.len());
+      if fall {
+        add_jcheck(&mut checks, "ap242_fasteners", "pass", "stage6e", "締結部品の参照・占有形状・配置をAP242の書き出しから読み戻し、宣言と項目別に照合した（規格値の正しさは別項目で未検証）", fcount, fdecl);
+      } else {
+        add_jcheck(&mut checks, "ap242_fasteners", "fail", "stage6e", "締結部品の読み戻しが宣言と一致しない（欠落・余剰・項目の不一致。理由は個別項目を参照）", fcount, fdecl);
+      }
+      let unwritten_m = b_null(&mut b);
+      let unwritten_d = b_null(&mut b);
+      add_jcheck(&mut checks, "ap242_fastener_unwritten", "unverified", "optional", "締結部品のPMI・ねじ・座面・六角面・他の読み手での解釈は書き出し・測定の対象外で未検証", unwritten_m, unwritten_d);
+    } else if fasteners.len() > 0 {
       let fastener_value = b_null(&mut b);
-      add_jcheck(&mut checks, "ap242_fasteners", "unverified", "optional", "締結部品は占有検査専用。参照と配置のSTEP往復は未検証", fastener_value, b_null(&mut b));
+      add_jcheck(&mut checks, "ap242_fasteners", "unverified", "optional", "締結部品は占有検査専用。参照と配置のSTEP往復は未検証（ap242.fasteners:true で宣言すると往復を検査する）", fastener_value, b_null(&mut b));
     }
   }
 

@@ -123,6 +123,7 @@ K が解決できていないため DXF を書き出さない）。
   増えるため、名前と付着面幾何で重複をまとめる。
 """
 import argparse
+import copy
 import ctypes
 import json
 import math
@@ -2157,6 +2158,33 @@ def read_assembly_components(back):
     return components
 
 
+FASTENER_LABEL_PREFIX = "sumitsubo_f_"
+
+
+def read_fastener_components(children):
+    """段6e。締結部品は製品名の宣言（規格・呼び・出典・占有形状）と、
+    読み戻した実形状の配置・局所座標の体積と外形から採る。"""
+    from OCP.TopLoc import TopLoc_Location
+    from build123d import Shape
+
+    components = []
+    for child in children:
+        name, reference = json.loads(bytes.fromhex(child.label.removeprefix(FASTENER_LABEL_PREFIX)))
+        trsf = child.wrapped.Location().Transformation()
+        q = trsf.GetRotation()
+        local = Shape.cast(child.wrapped.Located(TopLoc_Location()))
+        measured = basic_measure(local)
+        components.append({
+            "instance": name, "fastener": reference,
+            "translation_mm": list(trsf.TranslationPart().Coord()),
+            "quaternion": [q.X(), q.Y(), q.Z(), q.W()],
+            "solid_count": measured["solid_count"],
+            "volume_mm3": measured["volume_mm3"],
+            "bbox_size_mm": measured["bbox_size_mm"],
+        })
+    return components
+
+
 def cmd_assembly(request_path):
     req = json.loads(Path(request_path).read_text(encoding="utf-8"))
     instances = req.get("instances")
@@ -2180,6 +2208,9 @@ def cmd_assembly(request_path):
     transforms = {}
     kinds = {}
     children = []
+    fastener_children = []
+    fastener_ap242 = (isinstance(req.get("ap242"), dict)
+                      and req["ap242"].get("fasteners") is True)
     cylinders = {}
     occupied_sizes = {}
     gap_targets = set()
@@ -2238,7 +2269,17 @@ def cmd_assembly(request_path):
                 shape = head + shank
             else:
                 raise ValueError(f"未知の fastener.occupied.kind: {name}")
+            local_shape = shape
             shape, matrix, translation = apply_placement(shape, inst.get("placement"))
+            if fastener_ap242:
+                # 規格品は生成しない。宣言した占有形状だけを配置つきで書き出す。
+                ref = inst.get("reference")
+                if not isinstance(ref, dict):
+                    raise ValueError(f"fastener.reference が必要: {name}")
+                child, _, _ = apply_placement(Compound([local_shape]), inst.get("placement"))
+                child.label = FASTENER_LABEL_PREFIX + json.dumps(
+                    [name, ref], ensure_ascii=False).encode().hex()
+                fastener_children.append(child)
             shapes[name] = shape
             transforms[name] = (matrix, translation)
             kinds[name] = kind
@@ -2314,7 +2355,13 @@ def cmd_assembly(request_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         if o["format"] == "step":
             if "ap242" in req:
-                quiet(export_assembly_ap242, compound, path)
+                export_compound = compound
+                if fastener_children:
+                    # 子の付け替え（親の奪取）を避け、複製を束ねる。
+                    export_compound = Compound(
+                        label=req.get("name") or "assembly",
+                        children=[copy.copy(c) for c in children] + fastener_children)
+                quiet(export_assembly_ap242, export_compound, path)
             else:
                 quiet(export_step, compound, str(path))
             step_path = path
@@ -2328,13 +2375,23 @@ def cmd_assembly(request_path):
     if step_path is not None:
         try:
             back = quiet(import_step, str(step_path))
-            measured = basic_measure(back)
+            back_fasteners = []
+            if "ap242" in req:
+                back_fasteners = [c for c in back.children
+                                  if c.label.startswith(FASTENER_LABEL_PREFIX)]
+            base_back = back
+            if back_fasteners:
+                base_back = Compound(label=back.label, children=[
+                    c for c in back.children if not c.label.startswith(FASTENER_LABEL_PREFIX)])
+            measured = basic_measure(base_back)
             if measured["solid_count"] == 0:
                 result["readback_error"] = "STEP読み戻しで形状が得られなかった（空形状）"
             else:
                 if "ap242" in req:
                     measured["file_schema"] = _step_text_pmi(step_path)["file_schema"]
-                    measured["components"] = read_assembly_components(back)
+                    measured["components"] = read_assembly_components(base_back)
+                    if fastener_ap242:
+                        measured["fastener_components"] = read_fastener_components(back_fasteners)
                     measured["children"] = sorted(c["instance"] for c in measured["components"])
                 else:
                     measured["children"] = sorted(c.label for c in back.children)

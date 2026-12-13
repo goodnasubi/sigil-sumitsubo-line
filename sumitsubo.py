@@ -592,6 +592,10 @@ def run_assembly(args, spec, spec_path, workdir):
     if "ap242" in spec:
         request["ap242"] = spec["ap242"]
         for inst in worker_instances:
+            if inst["kind"] == "fastener":
+                meta = instance_meta[inst["instance"]]["fastener"]
+                inst["reference"] = {k: meta[k] for k in (
+                    "standard", "designation", "source", "occupied")}
             if inst["kind"] == "part":
                 ref = instance_meta[inst["instance"]]["part_spec"]
                 inst["spec"] = {k: ref[k] for k in ("path", "name", "version", "sha256")}
