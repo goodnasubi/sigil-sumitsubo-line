@@ -1,0 +1,75 @@
+{
+ "write": {
+  "schema_set": true,
+  "schema_now": "AP242DIS",
+  "write_ok": true,
+  "declared_upper_tol": 0.0,
+  "declared_lower_tol": 0.5
+ },
+ "schema_line": "FILE_SCHEMA(( 'AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {1 0 10303 442 1 1 4 }' ));",
+ "entity_counts": {
+  "FILE_SCHEMA": 1,
+  "AP242": 1,
+  "AUTOMOTIVE_DESIGN": 0,
+  "DIMENSIONAL_SIZE": 1,
+  "PLUS_MINUS_TOLERANCE": 1,
+  "TOLERANCE_VALUE": 1,
+  "PERPENDICULARITY_TOLERANCE": 1,
+  "DATUM_FEATURE": 1,
+  "DATUM_SYSTEM": 1,
+  "DATUM_REFERENCE": 2,
+  "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE": 1
+ },
+ "tolerance_measure_lines": [
+  "#445 = MEASURE_WITH_UNIT(0.,#430);",
+  "#446 = MEASURE_WITH_UNIT(-0.5,#430);"
+ ],
+ "readback": {
+  "read_ok": true,
+  "dimensions": [
+   {
+    "type": "XCAFDimTolObjects_DimensionType.XCAFDimTolObjects_DimensionType_Size_Diameter",
+    "value": 4.5,
+    "upper_tol": 0.0,
+    "lower_tol": 0.5,
+    "shapes": [
+     {
+      "kind": "cylinder",
+      "radius": 2.25
+     }
+    ]
+   }
+  ],
+  "geom_tolerances": [
+   {
+    "type": "XCAFDimTolObjects_GeomToleranceType.XCAFDimTolObjects_GeomToleranceType_Perpendicularity",
+    "value": 0.05,
+    "datums": [
+     "A"
+    ],
+    "shapes": [
+     {
+      "kind": "cylinder",
+      "radius": 2.25
+     }
+    ]
+   }
+  ],
+  "datums": [
+   {
+    "name": "A",
+    "shapes": [
+     {
+      "kind": "plane",
+      "normal": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "z": 0.0
+     }
+    ]
+   }
+  ]
+ }
+}

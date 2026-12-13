@@ -1,0 +1,109 @@
+{
+ "placement": {
+  "joint_vs_direct_same_bbox": true,
+  "joint_location": [
+   40.0,
+   20.0,
+   3.0
+  ]
+ },
+ "cases": {
+  "interfere": {
+   "common_volume_mm3": 300.0,
+   "min_distance_mm": 0.0,
+   "verdict": "interfere",
+   "seconds": 0.0115
+  },
+  "touch": {
+   "common_volume_mm3": 0.0,
+   "min_distance_mm": 0.0,
+   "verdict": "touch",
+   "seconds": 0.0038
+  },
+  "gap_short": {
+   "common_volume_mm3": 0.0,
+   "min_distance_mm": 0.5,
+   "verdict": "gap_short",
+   "seconds": 0.0022
+  },
+  "clear": {
+   "common_volume_mm3": 0.0,
+   "min_distance_mm": 2.0,
+   "verdict": "clear",
+   "seconds": 0.0021
+  },
+  "freeform_shaft_in_hole_exact": {
+   "common_volume_mm3": 0.0,
+   "min_distance_mm": 1.0,
+   "verdict": "clear",
+   "seconds": 0.0058
+  },
+  "freeform_shaft_in_hole_as_aabb": {
+   "common_volume_mm3": 14.726661,
+   "min_distance_mm": 0.0,
+   "verdict": "interfere",
+   "seconds": 0.0156
+  }
+ },
+ "roundtrip": {
+  "leaf_names": [
+   "block",
+   "bracket",
+   "shaft"
+  ],
+  "before": {
+   "block|bracket": "gap_short",
+   "block|shaft": "interfere",
+   "bracket|shaft": "clear"
+  },
+  "after_global_location": {
+   "block|bracket": "gap_short",
+   "block|shaft": "interfere",
+   "bracket|shaft": "clear"
+  },
+  "after_local_only": {
+   "block|bracket": "gap_short",
+   "block|shaft": "interfere",
+   "bracket|shaft": "clear"
+  },
+  "match": true
+ },
+ "scaling": [
+  {
+   "n": 8,
+   "pairs": 28,
+   "aabb_candidates": 28,
+   "full_seconds": 0.063,
+   "pruned_seconds": 0.064,
+   "violations_full": 12,
+   "violations_pruned": 12
+  },
+  {
+   "n": 27,
+   "pairs": 351,
+   "aabb_candidates": 158,
+   "full_seconds": 0.692,
+   "pruned_seconds": 0.317,
+   "violations_full": 54,
+   "violations_pruned": 54
+  },
+  {
+   "n": 64,
+   "pairs": 2016,
+   "aabb_candidates": 468,
+   "full_seconds": 3.536,
+   "pruned_seconds": 1.032,
+   "violations_full": 144,
+   "violations_pruned": 144
+  },
+  {
+   "n": 125,
+   "pairs": 7750,
+   "aabb_candidates": 1036,
+   "full_seconds": 12.999,
+   "pruned_seconds": 2.094,
+   "violations_full": 300,
+   "violations_pruned": 300
+  }
+ ]
+}
