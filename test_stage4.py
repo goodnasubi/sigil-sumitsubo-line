@@ -383,6 +383,40 @@ def main():
               proc.returncode == 2 and out.get("verified") == "unverified"
               and checks_by_id(out).get("signature", {}).get("status") == "unverified", str(out))
 
+        # (10c) 壊れたマニフェスト（schema は正しいが中身の型が壊れている）でも
+        # 例外で終わらず、fail チェックの結果 JSON を出す（Codex レビュー指摘）。
+        broken_variants = [
+            ("spec_null", lambda m: m.update(spec=None)),
+            ("result_string", lambda m: m.update(result="broken")),
+            ("part_null", lambda m: m.update(part=None)),
+            ("artifacts_object", lambda m: m.update(artifacts={})),
+            ("artifact_entry_null", lambda m: m.update(artifacts=[None])),
+            ("artifact_name_number",
+             lambda m: m["artifacts"][0].update(name=42)),
+            ("schema_wrong", lambda m: m.update(schema="other")),
+        ]
+        for name, mutate in broken_variants:
+            d = case(f"broken_{name}")
+            broken = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            mutate(broken)
+            (d / "manifest.json").write_text(json.dumps(broken), encoding="utf-8")
+            proc = attest(*fx.verify_args(d), cwd=d)
+            out = verify_out(proc)
+            check(f"壊れたマニフェスト {name}: 終了1・結果 JSON は fail",
+                  proc.returncode == 1 and out.get("verified") == "fail"
+                  and checks_by_id(out).get("manifest_structure", {}).get("status") == "fail"
+                  and "signature" in checks_by_id(out),
+                  f"code={proc.returncode} {proc.stdout} {proc.stderr}")
+        # マニフェスト自体がオブジェクトでない場合も同じ。
+        d = case("broken_manifest_list")
+        (d / "manifest.json").write_text("[1, 2, 3]", encoding="utf-8")
+        proc = attest(*fx.verify_args(d), cwd=d)
+        out = verify_out(proc)
+        check("壊れたマニフェスト manifest_list: 終了1・結果 JSON は fail",
+              proc.returncode == 1 and out.get("verified") == "fail"
+              and checks_by_id(out).get("manifest_structure", {}).get("status") == "fail",
+              f"code={proc.returncode} {proc.stdout} {proc.stderr}")
+
         # (11) --artifacts-dir で生成物の場所を変えられる。
         d = case("moved")
         shutil.move(str(d / "out"), str(d / "elsewhere"))
