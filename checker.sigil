@@ -3341,6 +3341,7 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           allowed.push("value_mm");
           allowed.push("datums");
           allowed.push("zone");
+          allowed.push("theoretical_feature");
           allowed.push("angle_deg");
           check_unknown(&nodes, item, &allowed, "geometric_tolerances[]", &mut unknown_problems);
           let gid = expect_string(&nodes, item, "id", "geometric_tolerances[]", &mut type_problems);
@@ -3359,9 +3360,18 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
           } else {
             geo_tol_keys.push(tol_key);
           }
-          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout";
+          let is_profile = gkind == "profile_of_line" || gkind == "profile_of_surface";
+          let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout" || is_profile;
+          let theory = field_idx(&nodes, item, "theoretical_feature");
+          if is_profile {
+            if gfeature == "" || get_str(&nodes, theory) != gfeature {
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " の輪郭度には feature と同じ名前の theoretical_feature が必要"));
+            }
+          } else if theory >= 0 {
+            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " の theoretical_feature は輪郭度専用"));
+          }
           if !known_kind {
-            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout。輪郭度 profile_of_a_line/profile_of_a_surface は理論寸法の宣言設計が未決のため未対応）"))));
+            geo_problems.push(cat3("geometric_tolerances ", gid.clone(), cat(" の kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout、輪郭度は profile_of_line または profile_of_surface）"))));
           }
           // 公差値
           let value_idx = field_idx(&nodes, item, "value_mm");
@@ -3443,6 +3453,9 @@ fn evaluate(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>, req_wri
             }
           }
           if known_kind {
+            if is_profile && ref_ids.len() > 1 {
+              geo_problems.push(cat3("geometric_tolerances ", gid.clone(), " の輪郭度のデータムは最大1つ"));
+            }
             if gkind == "flatness" && ref_ids.len() != 0 {
               geo_problems.push(cat3("geometric_tolerances ", gid.clone(), "（平面度）にはデータムを宣言できない"));
             }

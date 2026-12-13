@@ -2555,12 +2555,21 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       let gfeature = get_str(&sn, field_idx(&sn, tol, "feature"));
       let gvalue = num_field(&sn, tol, "value_mm");
       let mut problems = empty_strings();
-      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout";
+      let is_profile = gkind == "profile_of_line" || gkind == "profile_of_surface";
+      let known_kind = gkind == "flatness" || gkind == "parallelism" || gkind == "perpendicularity" || gkind == "position" || gkind == "coaxiality" || gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout" || is_profile;
       if gid == "" {
         problems.push("geometric_tolerances に id が無いか空の要素がある");
       }
+      let theory = field_idx(&sn, tol, "theoretical_feature");
+      if is_profile {
+        if gfeature == "" || get_str(&sn, theory) != gfeature {
+          problems.push("輪郭度には feature と同じ名前の theoretical_feature が必要");
+        }
+      } else if theory >= 0 {
+        problems.push("theoretical_feature は輪郭度専用");
+      }
       if !known_kind {
-        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout。輪郭度は未対応）")));
+        problems.push(cat("kind が未対応の種類: ", cat(gkind.clone(), "（対応は flatness/parallelism/perpendicularity/position/coaxiality/straightness/circularity/cylindricity/angularity/symmetry/circular_runout/total_runout、輪郭度は profile_of_line または profile_of_surface）")));
       }
       if !is_num(&sn, field_idx(&sn, tol, "value_mm")) || gvalue <= 0.0 {
         problems.push("value_mm は正の数値でなければならない");
@@ -2568,8 +2577,8 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
       if (gkind == "position" || gkind == "coaxiality") && get_str(&sn, field_idx(&sn, tol, "zone")) != "diameter" {
         problems.push("zone: diameter（直径公差域）の明示が必要");
       }
-      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout") && field_idx(&sn, tol, "zone") >= 0 {
-        problems.push("zone は位置度・同軸度専用であり、この kind（形状公差・傾斜度・対称度・振れ）には宣言できない");
+      if (gkind == "straightness" || gkind == "circularity" || gkind == "cylindricity" || gkind == "angularity" || gkind == "symmetry" || gkind == "circular_runout" || gkind == "total_runout" || is_profile) && field_idx(&sn, tol, "zone") >= 0 {
+        problems.push("zone は位置度・同軸度専用であり、この kind（形状公差・傾斜度・対称度・振れ・輪郭度）には宣言できない");
       }
       let angle_idx = field_idx(&sn, tol, "angle_deg");
       let decl_angle = num_field(&sn, tol, "angle_deg");
@@ -2613,7 +2622,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         }
       }
       // データム参照の解決
-      let ref_items = arr_items(&sn, field_idx(&sn, tol, "datums"));
+      let refs_idx = field_idx(&sn, tol, "datums");
+      let ref_items = arr_items(&sn, refs_idx);
+      if is_profile && refs_idx >= 0 && (node_kind(&sn, refs_idx) != 5 || ref_items.len() > 1) {
+        problems.push("輪郭度の datums は最大1つのデータムを指定する配列");
+      }
       let mut datum_feature_names = empty_strings();
       let mut datum_kinds = empty_strings();
       let mut rj = 0;
@@ -3630,6 +3643,11 @@ fn evaluate(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot: Int) ->
         let ang_m = b_null(&mut b);
         let ang_d = copy_node(&mut b, &sn, decl);
         add_jcheck(&mut checks, cat("pmi_theoretical_angle:", geo_id.clone()), "unverified", "optional", "傾斜度の理論角度 angle_deg はOCCT XDEの幾何公差オブジェクトに保持欄が無くSTEPに書けないため、PMI照合の対象外で未検証（角度の公称整合は geometric_tolerance:<id> のモデル上検査で行う）", ang_m, ang_d);
+      }
+      if gkind == "profile_of_line" || gkind == "profile_of_surface" {
+        let theory_m = b_null(&mut b);
+        let theory_d = copy_node(&mut b, &sn, decl);
+        add_jcheck(&mut checks, cat("pmi_theoretical_feature:", geo_id.clone()), "unverified", "optional", "輪郭度の theoretical_feature は独立したPMIとして出力しないため未検証。参照先と公称形状の整合はモデル上で検査する", theory_m, theory_d);
       }
       pmi_geo_i = pmi_geo_i + 1;
     }

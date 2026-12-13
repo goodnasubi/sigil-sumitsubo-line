@@ -7,7 +7,7 @@ Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕�
 カタログ・アセンブリ・幾何公差・AP242意味的PMI・切削型フランジ／
 シャフト）まで完了しています。段6a のスペーサ・コの字チャンネル・標準締結部品参照に続き、
 段6b でボルト軸部と穴の隙間検査、段6c でアセンブリのAP242往復、
-段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）を実装しました。設計仕様の
+段6d でナットとワッシャーの参照・干渉検査、段6e で締結部品参照・配置のAP242往復、段6f で幾何公差の種類拡張（真直度・真円度・円筒度）、段6g で幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）、段6h で線・面の輪郭度を実装しました。設計仕様の
 欠落・矛盾の機械検査に加えて、板金 L 字ブラケット（`l_bracket`）、
 平板パネル（`flat_panel`、筐体パネル・取付板、曲げなし）、
 円形フランジ（`round_flange`、取付座、切削、円周穴配置）と
@@ -186,10 +186,17 @@ AP242 PMI宣言時は書き出しと読み戻し照合。正常例は
 読み戻し、種類・値・付着面・データム参照を照合します。**傾斜度の理論角度 `angle_deg` はOCCTの
 幾何公差オブジェクトに保持欄が無くSTEPに書けないため、PMI照合の対象外で未検証**です
 （`pmi_theoretical_angle:<id>`、unverified/optional。角度の公称整合はモデル上検査で行います）。
-輪郭度（線・面）は理論寸法の宣言設計が別途必要なため範囲外で、引き続き「未対応の種類」として
-段1で理由付きで弾きます。正常例は
+正常例は
 [examples/round_flange_orientation_runout.json](examples/round_flange_orientation_runout.json)、
 [仕様](docs/spec-schema.md#段6g-幾何公差の種類拡張2)。
+
+段6h では[線・面の輪郭度](docs/spec-schema.md#段6h-輪郭度と理論寸法)を追加しました。
+[フランジの例](examples/round_flange_profile.json)では、外周の線の輪郭度と上面の面の輪郭度に
+それぞれ付着先と同じ名前を `theoretical_feature` で指定し、その公称形状を理論形状とします。
+OCCT 8.0.1.1 で `LINE_PROFILE_TOLERANCE`（データムなし）と
+`SURFACE_PROFILE_TOLERANCE`（データム B）を AP242 に書き出し、読み戻した種類・値・付着面・
+データム参照が一致しました。理論形状の参照名は独立した PMI としては書き出さず、
+`pmi_theoretical_feature:<id>` で未検証と明示します。
 
 段5dは幾何公差の宣言（`datums`／`geometric_tolerances`、正常例は
 `examples/mounting_bracket_geometric.json`、
@@ -201,7 +208,7 @@ AP242 PMI宣言時は書き出しと読み戻し照合。正常例は
 直角度のデータムは平面だけでなく軸（穴・段・外周）も許し、
 シャフト端面の直角度（データムは段の軸）と段どうしの同軸度を
 公称関係まで含めて検査します。種類は ISO 1101 に対応する
-平面度・平行度・直角度・位置度・同軸度の5種（段6fで真直度・真円度・円筒度の形状公差3種、段6gで傾斜度・対称度・円周振れ・全振れの4種を追加）で、それ以外（輪郭度）は未対応として
+平面度・平行度・直角度・位置度・同軸度の5種（段6fで真直度・真円度・円筒度の形状公差3種、段6gで傾斜度・対称度・円周振れ・全振れの4種、段6hで線・面の輪郭度を追加した計14種）で、それ以外は未対応として
 段1で弾きます。段1チェッカが付着先・データムの存在と種類適合、
 データム定義、公差値、位置度・同軸度の直径公差域の明示、位置度と
 `holes[].position_tol_mm` の等価（`value_mm = 2×position_tol_mm`、
@@ -291,7 +298,7 @@ SHA-256 と解決結果（密度・K係数・出典）もマニフェストに�
   弾きます。
 - 曲面どうしの接触面積の測定。接触面積は平面どうしの接触で測ります
   （自由形状の外部STEP keepout 自体は段5cで使えます）。
-- 輪郭度（線・面）。傾斜度の理論角度のSTEP書き出し（OCCTに保持欄が無い）、対称度の中心面データム、中心軸が z 軸に平行でない円筒の対称度。現物が幾何公差内かどうかの検査（製造後検査の領域で、未検証と明示します）。
+- 輪郭度の独立した理論寸法のSTEP出力、断面の指定、公差域の評価。傾斜度の理論角度のSTEP書き出し（OCCTに保持欄が無い）、対称度の中心面データム、中心軸が z 軸に平行でない円筒の対称度。現物が幾何公差内かどうかの検査（製造後検査の領域で、未検証と明示します）。
 - 通信や製造機への直接送信を宣言した設計の実行。人間の承認境界はまだ無く、
   `effects.network` が `none` でない、または `effects.machine_send` が
   `false` でない仕様は生成へ進みません。
@@ -361,6 +368,8 @@ SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6e.py
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6f.py
 # 段6g の幾何公差の種類拡張2（傾斜度・対称度・円周振れ・全振れ）
 SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6g.py
+# 段6h の線・面の輪郭度、理論形状の参照と AP242 照合
+SUMITSUBO_PYTHON=.venv/bin/python python3 test_stage6h.py
 # 段6aの正常仕様（スペーサ・コの字チャンネル・チャンネル＋スペーサ＋ボルト参照のアセンブリ）
 python3 sumitsubo.py examples/spacer.json --python .venv/bin/python
 python3 sumitsubo.py examples/u_channel.json --python .venv/bin/python

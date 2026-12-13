@@ -373,8 +373,8 @@ part mounting_bracket {
   （`coaxiality`、◎）の5種に、段6fで真直度（`straightness`、―）・
   真円度（`circularity`、○）・円筒度（`cylindricity`、⌭）、段6gで傾斜度
   （`angularity`、∠）・対称度（`symmetry`、⌯）・円周振れ（`circular_runout`、↗）・
-  全振れ（`total_runout`、↗↗）を加えた12種です
-  （[段6f](#段6f-幾何公差の種類拡張)・[段6g](#段6g-幾何公差の種類拡張2)）。それ以外（輪郭度）の種類は未対応として段1で
+  全振れ（`total_runout`、↗↗）と、[段6h](#段6h-輪郭度と理論寸法)で線・面の輪郭度を加えた14種です
+  （[段6f](#段6f-幾何公差の種類拡張)・[段6g](#段6g-幾何公差の種類拡張2)）。それ以外の種類は未対応として段1で
   理由付きで弾きます。平面度にはデータムを宣言できません。平行度・
   直角度・同軸度にはデータムがちょうど1つ、位置度には1〜3つ必要です。
   平面度・平行度の付着先は平面、位置度・同軸度の付着先は穴・軸要素、
@@ -691,8 +691,7 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   種類・値・公差域・データム参照・付着面を照合します（改変STEPは不合格）。`pmi` が無ければ
   AP214のままで、PMIは書かず、モデル上検査だけを行います。
 - 現物が公差内かは製造後検査の領域で、`geometric_tolerance_physical`（unverified, optional）が
-  引き続き未検証と示します。傾斜度・対称度・振れ・輪郭度は未対応で、段1が「未対応の種類」として
-  弾きます。
+  引き続き未検証と示します。
 
 ## 段6g 幾何公差の種類拡張2
 
@@ -729,8 +728,27 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   `pmi_theoretical_angle:<id>`（unverified, optional）がPMI照合の対象外で未検証と示します。
   `pmi` が無ければAP214のままで、モデル上検査だけを行います。
 - 現物が公差内かは製造後検査の領域で、`geometric_tolerance_physical`（unverified, optional）が
-  引き続き未検証と示します。輪郭度（`profile_of_a_line`・`profile_of_a_surface`）は理論寸法の宣言設計が
-  別途必要なため範囲外で、段1が「未対応の種類」として理由付きで弾きます。
+  引き続き未検証と示します。
+
+## 段6h 輪郭度と理論寸法
+
+`geometric_tolerances[]` の例（値は試験用）です。
+
+```json
+{"id":"outer_line","kind":"profile_of_line","feature":"flange.outer",
+ "theoretical_feature":"flange.outer","value_mm":0.05}
+```
+
+- 線の輪郭度 `profile_of_line` と面の輪郭度 `profile_of_surface` は、名前つきの平面または
+  円筒面（穴群・段・外周）に付けます。線も対象面を指定し、個別の断面線は指定しません。
+- 両種に限り `theoretical_feature` が必須です。`feature` と同じ文字列で、その要素を定める
+  公称寸法一式を参照します。別の要素、数値の上書き、`zone`、`angle_deg` は指定できません。
+- `datums` は省略、空配列、または付着先と異なる平面・軸を指す定義済みデータム1件の配列です。
+  正の `value_mm` と重複禁止は既存の幾何公差と共通です。
+- モデル上では読み戻した形状要素の名前と種類を照合します。`pmi` があれば AP242 で種類・値・
+  付着面・データム参照を照合し、独立した理論形状参照の往復は `pmi_theoretical_feature:<id>`
+  で未検証とします。省略時は AP214 です。公差域は解釈せず、現物の適否は
+  `geometric_tolerance_physical` で未検証とします。
 
 ## 段6d ナットとワッシャー
 

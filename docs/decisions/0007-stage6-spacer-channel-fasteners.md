@@ -105,7 +105,7 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
   中心面データムは、中心面を宣言できる名前つき形状要素が型に無いため未対応とし、段1で理由付きで弾く。
 - 円周振れ・全振れは付着先が円筒形状、データムは軸要素で、付着先の軸がデータム軸と同軸であることを確かめる
   （同軸度と同じ公称関係。測定点の振れ量は見ない）。
-- 輪郭度（線・面）は理論寸法の宣言設計が別途必要なため範囲外とし、「未対応の種類」として弾く。
+- 輪郭度（線・面）は段6gでは保留した。段6hの決定10で対応する。
 
 **OCCT での書き出し・読み戻しの実測**: 4種とも `XCAFDimTolObjects_GeomToleranceType_{Angularity,Symmetry,CircularRunout,TotalRunout}`
 で書き出し、AP242 のSTEPに `ANGULARITY_TOLERANCE`・`SYMMETRY_TOLERANCE`・`CIRCULAR_RUNOUT_TOLERANCE`・
@@ -114,6 +114,21 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
 理論角度の保持欄が無く、傾斜度の `angle_deg` はSTEPに書けない。合格と偽らず、
 `pmi_theoretical_angle:<id>` を unverified（optional）として明示する。角度の公称整合はモデル上検査で行う。
 判定／測定の境界と効果・権限の宣言は変えない。規格値は作らない。
+
+### 決定 10: 輪郭度と理論寸法（段6h）
+
+決定9で保留した `profile_of_line` と `profile_of_surface` は、名前つきの平面・円筒面を
+対象にする。理論寸法を二重管理しないため、`theoretical_feature` で `feature` と同じ名前を
+明示し、付着先の公称形状をそのまま参照する。別の形状や寸法列は許さない。線も対象面までを
+指定する。データムなしと単一の基準に対する宣言を扱い、複数基準の順序や公差域の解釈は
+持ち込まない。`datums` は省略・空配列・平面または軸1件の配列とし、`zone` は禁止する。
+段1で宣言を検査し、判定器で参照の一致と読み戻し形状の特定・種類を検査する。
+
+`test_stage6h.py` の例を OCCT 8.0.1.1 で往復した。`ProfileOfLine` は
+`LINE_PROFILE_TOLERANCE`（外周、0.05 mm、参照なし）、`ProfileOfSurface` は
+`SURFACE_PROFILE_TOLERANCE`（上面、0.08 mm、参照 B）として AP242 に現れ、
+種類・値・付着面・データム参照が一致した。数値は試験用。付着面とは別に参照名を
+伝える PMI は出力していない。`pmi` 省略時は従来の AP214 を使う。
 
 ## 既知の限界（未検証範囲）
 
@@ -129,13 +144,14 @@ STEPの `STRAIGHTNESS_TOLERANCE`・`ROUNDNESS_TOLERANCE`・`CYLINDRICITY_TOLERAN
   規格値との一致は検証しない（`fastener_standard_values` は unverified のまま）。
 - 段6f: 現物が公差内かは製造後検査の領域で、引き続き未検証（`geometric_tolerance_physical`）。
   形状公差の公称形状との整合は、付着先の円筒の種類と軸が特定できるかまでで、
-  公差値と実形状の形状誤差の比較はしない。傾斜度・対称度・振れ・輪郭度は範囲外で未対応のまま
-  （段1で「未対応の種類」として弾く）。真直度は円筒の軸線に付ける形だけで、平面上の線や
+  公差値と実形状の形状誤差の比較はしない。
+  真直度は円筒の軸線に付ける形だけで、平面上の線や
   直径公差域の真直度は扱わない。他の読み手でのPMI解釈は未検証。
 - 段6g: 現物が公差内かは引き続き未検証。傾斜度の理論角度はSTEPに書けず、PMI照合の対象外
   （`pmi_theoretical_angle`）。現在の部品型は面・軸が 0/90 度の向きだけなので、傾斜度で公称形状と
   合うのは実質 90 度の宣言に限る。対称度は軸データムのみで中心面データムは未対応、位置は軸が z 軸に平行な
   円筒の xy 座標で比べる。円周振れ・全振れは同軸の公称関係までで、測定点の振れ量は見ない。
-  輪郭度（線・面）は範囲外で未対応のまま（段1で「未対応の種類」として弾く）。
   他の読み手でのPMI解釈は未検証。
+- 段6h: 理論形状参照の独立したPMI往復は `pmi_theoretical_feature:<id>` で未検証とする。
+  断面線の特定、輪郭の偏差測定、公差域の解釈は行わず、現物の適否は未検証。
 - 後続小段は未決定。
