@@ -1822,6 +1822,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   if field_idx(&nodes, root, "fasteners") >= 0 && node_kind(&nodes, field_idx(&nodes, root, "fasteners")) != 5 {
     external_problems.push("fasteners は配列でなければならない");
   }
+  let mut bolt_instances = empty_strings();
   let mut fsi = 0;
   while fsi < fasteners.len() {
     let entry = int_at(&fasteners, fsi);
@@ -1842,6 +1843,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
       } else if contains_str(&instances, instance.clone()) {
         external_problems.push(cat("インスタンス名が重複している: ", instance.clone()));
       } else {
+        bolt_instances.push(instance.clone());
         instances.push(instance.clone());
       }
       if get_str(&nodes, field_idx(&nodes, entry, "standard")) == "" {
@@ -2018,6 +2020,36 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
         if !is_num(&nodes, tol_idx) || get_num(&nodes, tol_idx) < 0.0 {
           constraint_problems.push("面接触拘束の tol_mm は非負の数値でなければならない");
         }
+      } else if kind == "fastener_gap" {
+        let mut allowed = empty_strings();
+        allowed.push("id");
+        allowed.push("kind");
+        allowed.push("a");
+        allowed.push("b");
+        allowed.push("min_gap_mm");
+        allowed.push("max_gap_mm");
+        check_unknown(&nodes, entry, &allowed, "constraints[]", &mut unknown_problems);
+        if !contains_str(&bolt_instances, get_str(&nodes, field_idx(&nodes, entry, "a"))) {
+          constraint_problems.push("fastener_gap の a は締結部品名が必要");
+        }
+        let hole = field_idx(&nodes, entry, "b");
+        if node_kind(&nodes, hole) != 6 {
+          constraint_problems.push("fastener_gap の b に穴宣言が必要");
+        } else {
+          let mut keys = empty_strings();
+          keys.push("instance");
+          keys.push("center_mm");
+          check_unknown(&nodes, hole, &keys, "constraints[].b", &mut unknown_problems);
+          let center = arr_items(&nodes, field_idx(&nodes, hole, "center_mm"));
+          if !contains_str(&part_instances, get_str(&nodes, field_idx(&nodes, hole, "instance"))) || center.len() != 2 || !is_num(&nodes, int_at(&center, 0)) || !is_num(&nodes, int_at(&center, 1)) {
+            constraint_problems.push("fastener_gap の穴宣言には部品 instance と center_mm（数値2要素）が必要");
+          }
+        }
+        let lo = field_idx(&nodes, entry, "min_gap_mm");
+        let hi = field_idx(&nodes, entry, "max_gap_mm");
+        if !is_num(&nodes, lo) || !is_num(&nodes, hi) || get_num(&nodes, lo) < 0.0 || get_num(&nodes, hi) < get_num(&nodes, lo) {
+          constraint_problems.push("fastener_gap は数値で 0 ≤ min_gap_mm ≤ max_gap_mm が必要");
+        }
       } else if kind == "coaxial" {
         let mut allowed = empty_strings();
         allowed.push("id");
@@ -2061,7 +2093,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
           constraint_problems.push("同軸拘束の tol_deg は0以上90以下の数値でなければならない");
         }
       } else {
-        constraint_problems.push(cat("未知の拘束 kind（face_contact / coaxial）: ", kind.clone()));
+        constraint_problems.push(cat("未知の拘束 kind（face_contact / coaxial / fastener_gap）: ", kind.clone()));
       }
     }
     cni = cni + 1;
@@ -2167,7 +2199,7 @@ fn evaluate_assembly(nodes: &List<JsonNode>, root: Int, req_reads: &List<String>
   finish_check(&mut checks, "assembly_parts", "stage1", &part_problems, "部品インスタンスの参照（パス・名前・版・SHA-256）と配置が宣言されている");
   finish_check(&mut checks, "assembly_external", "stage1", &external_problems, "外部STEP keepout と keepout箱の宣言に問題は無い");
   finish_check(&mut checks, "assembly_interference", "stage1", &interference_problems, "干渉規定（最小すきま・上書き・接触許可対）が宣言されている");
-  finish_check(&mut checks, "assembly_constraints", "stage1", &constraint_problems, "拘束（同軸・面接触）の宣言に問題は無い");
+  finish_check(&mut checks, "assembly_constraints", "stage1", &constraint_problems, "拘束（同軸・面接触・締結隙間）の宣言に問題は無い");
   finish_check(&mut checks, "effects", "stage1", &effect_problems, "効果が宣言されている");
   finish_check(&mut checks, "required_effects", "stage1", &req_problems, "要求効果はすべて宣言されている");
   if network == "none" && !machine_send {
