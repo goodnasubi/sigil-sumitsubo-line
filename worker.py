@@ -2181,6 +2181,7 @@ def cmd_assembly(request_path):
     kinds = {}
     children = []
     cylinders = {}
+    occupied_sizes = {}
     gap_targets = set()
     for c in req.get("constraints", []) or []:
         if c.get("kind") == "fastener_gap":
@@ -2206,26 +2207,37 @@ def cmd_assembly(request_path):
             if len(shape.solids()) == 0:
                 raise ValueError(f"外部STEPから形状が得られなかった: {name}")
         elif kind == "fastener":
-            # 標準締結部品の占有形状（段6a）。規格品そのものは生成せず、
-            # 宣言された簡略形状（頭部円柱＋軸部円柱）だけを置く。座面中心が
-            # 原点で、頭部は +z 側、軸部は -z 側。書き出すアセンブリ形状には
-            # 含めない（占有の宣言であって生成物ではないため）。
+            # 書き出さない占有形状。配置前の局所座標で寸法を測る。
             occ = inst.get("occupied") or {}
-            for key in ("shank_diameter_mm", "shank_length_mm",
-                        "head_diameter_mm", "head_height_mm"):
-                if not _is_num(occ.get(key)) or occ[key] <= 0:
-                    raise ValueError(f"fastener.occupied.{key} は正の数値が必要: {name}")
-            if occ.get("kind") != "bolt":
-                raise ValueError(f"fastener.occupied.kind は bolt のみ対応: {name}")
-            if occ["head_diameter_mm"] < occ["shank_diameter_mm"]:
-                raise ValueError(f"fastener の頭部径が軸径未満: {name}")
-            head = Pos(0, 0, occ["head_height_mm"] / 2) * Cylinder(
-                radius=occ["head_diameter_mm"] / 2, height=occ["head_height_mm"])
-            shank = Pos(0, 0, -occ["shank_length_mm"] / 2) * Cylinder(
-                radius=occ["shank_diameter_mm"] / 2, height=occ["shank_length_mm"])
-            if name in gap_targets:
-                cylinders[name], = measure(shank)["cylindrical_faces"]
-            shape = head + shank
+            if occ.get("kind") in ("nut", "washer"):
+                outer, inner, height = (occ.get(k) for k in (
+                    "outer_diameter_mm", "inner_diameter_mm", "thickness_mm"))
+                if not all(_is_num(x) and x > 0 for x in (outer, inner, height)) or outer <= inner:
+                    raise ValueError(f"締結部品の外径・内径・厚さが不正: {name}")
+                shape = Pos(0, 0, height / 2) * (
+                    Cylinder(outer / 2, height) - Cylinder(inner / 2, height))
+                faces = measure(shape)["cylindrical_faces"]
+                occupied_sizes[name] = {
+                    "outer_diameter_mm": next(2 * f["radius_mm"] for f in faces if f["outer"]),
+                    "inner_diameter_mm": next(2 * f["radius_mm"] for f in faces if not f["outer"]),
+                    "thickness_mm": basic_measure(shape)["bbox_size_mm"][2],
+                }
+            elif occ.get("kind") == "bolt":
+                for key in ("shank_diameter_mm", "shank_length_mm",
+                            "head_diameter_mm", "head_height_mm"):
+                    if not _is_num(occ.get(key)) or occ[key] <= 0:
+                        raise ValueError(f"fastener.occupied.{key} は正の数値が必要: {name}")
+                if occ["head_diameter_mm"] < occ["shank_diameter_mm"]:
+                    raise ValueError(f"fastener の頭部径が軸径未満: {name}")
+                head = Pos(0, 0, occ["head_height_mm"] / 2) * Cylinder(
+                    radius=occ["head_diameter_mm"] / 2, height=occ["head_height_mm"])
+                shank = Pos(0, 0, -occ["shank_length_mm"] / 2) * Cylinder(
+                    radius=occ["shank_diameter_mm"] / 2, height=occ["shank_length_mm"])
+                if name in gap_targets:
+                    cylinders[name], = measure(shank)["cylindrical_faces"]
+                shape = head + shank
+            else:
+                raise ValueError(f"未知の fastener.occupied.kind: {name}")
             shape, matrix, translation = apply_placement(shape, inst.get("placement"))
             shapes[name] = shape
             transforms[name] = (matrix, translation)
@@ -2289,7 +2301,8 @@ def cmd_assembly(request_path):
         "files": [],
         "instances": [
             dict({"instance": name, "kind": kinds[name]},
-                 **basic_measure(shapes[name]))
+                 **basic_measure(shapes[name]),
+                 **({"occupied_sizes": occupied_sizes[name]} if name in occupied_sizes else {}))
             for name in names
         ],
         "pairs": pairs,

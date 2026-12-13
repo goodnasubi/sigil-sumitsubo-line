@@ -4074,7 +4074,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
     instances.push(instance.clone());
     ki = ki + 1;
   }
-  // 標準締結部品参照（段6a）。占有形状として干渉検査の対に加わる。
+  // 標準締結部品参照（段6a・6d）。占有形状として干渉検査の対に加わる。
   let fasteners = arr_items(&sn, field_idx(&sn, sroot, "fasteners"));
   let mut fsi = 0;
   while fsi < fasteners.len() {
@@ -4152,7 +4152,7 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   let mut fx = 0;
   let mut fastener_problem = "";
   let mut fastener_source_missing = false;
-  while fx < fasteners.len() && refs_problem == "" {
+  while fx < fasteners.len() {
     let decl = int_at(&fasteners, fx);
     let instance = get_str(&sn, field_idx(&sn, decl, "instance"));
     let mut found = -1;
@@ -4177,14 +4177,46 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
         || get_str(&mn, field_idx(&mn, meas_f, "standard")) != get_str(&sn, field_idx(&sn, decl, "standard"))
         || get_str(&mn, field_idx(&mn, meas_f, "designation")) != get_str(&sn, field_idx(&sn, decl, "designation"))
         || get_str(&mn, field_idx(&mn, meas_f, "source")) != get_str(&sn, field_idx(&sn, decl, "source"))
+        || get_str(&mn, field_idx(&mn, meas_occ, "kind")) != get_str(&sn, field_idx(&sn, decl_occ, "kind")) {
+        fastener_problem = cat("締結部品参照（規格・呼び・出典・占有形状の寸法）が測定に使った宣言と一致しない: ", instance.clone());
+      }
+      let occ_kind = get_str(&sn, field_idx(&sn, decl_occ, "kind"));
+      if occ_kind == "nut" || occ_kind == "washer" {
+        let sizes = field_idx(&mn, found, "occupied_sizes");
+        let mut dims = empty_strings();
+        dims.push("outer_diameter_mm");
+        dims.push("inner_diameter_mm");
+        dims.push("thickness_mm");
+        let mut di = 0;
+        while di < dims.len() {
+          let dim = j_str_at(&dims, di);
+          let expected = field_idx(&sn, decl_occ, dim.clone());
+          let used = field_idx(&mn, meas_occ, dim.clone());
+          let actual = field_idx(&mn, sizes, dim.clone());
+          let check_id = cat3("occupied:", instance.clone(), cat(":", dim.clone()));
+          let mut status = "pass";
+          let mut reason = cat(dim.clone(), " の宣言・測定時の指定・占有形状の実測が一致");
+          if !is_num(&sn, expected) || !is_num(&mn, used) || !is_num(&mn, actual)
+            || fabs(get_num(&mn, actual) - get_num(&sn, expected)) > 0.000001
+            || fabs(get_num(&mn, used) - get_num(&sn, expected)) > 0.000001 {
+            status = "fail";
+            reason = cat(dim.clone(), " の宣言・測定時の指定・占有形状の実測が欠落または不一致");
+            fastener_problem = cat3(instance.clone(), ": ", reason.clone());
+          }
+          let measured_dim = copy_node(&mut b, &mn, actual);
+          let declared_dim = copy_node(&mut b, &sn, expected);
+          add_jcheck(&mut checks, check_id, status, "stage5c", reason, measured_dim, declared_dim);
+          di = di + 1;
+        }
+      } else if occ_kind != "bolt"
         || fabs(num_field(&mn, meas_occ, "shank_diameter_mm") - num_field(&sn, decl_occ, "shank_diameter_mm")) > 0.000001
         || fabs(num_field(&mn, meas_occ, "shank_length_mm") - num_field(&sn, decl_occ, "shank_length_mm")) > 0.000001
         || fabs(num_field(&mn, meas_occ, "head_diameter_mm") - num_field(&sn, decl_occ, "head_diameter_mm")) > 0.000001
         || fabs(num_field(&mn, meas_occ, "head_height_mm") - num_field(&sn, decl_occ, "head_height_mm")) > 0.000001 {
-        fastener_problem = cat("締結部品参照（規格・呼び・出典・占有形状の寸法）が測定に使った宣言と一致しない: ", instance.clone());
+        fastener_problem = cat("ボルト占有形状の種別または寸法が不一致: ", instance.clone());
       }
     }
-    if fastener_problem != "" {
+    if fastener_problem != "" && refs_problem == "" {
       refs_problem = fastener_problem.clone();
     }
     fx = fx + 1;
@@ -4223,11 +4255,14 @@ fn evaluate_assembly(sn: &List<JsonNode>, sroot: Int, mn: &List<JsonNode>, mroot
   } else if refs_problem != "" {
     add_jcheck(&mut checks, "fastener_refs", "fail", "stage5c", "アセンブリ参照の照合に失敗したため締結部品参照も合格にしない", fastener_measured, fastener_declared);
   } else {
-    add_jcheck(&mut checks, "fastener_refs", "pass", "stage5c", "締結部品の規格・呼び・出典・占有形状が宣言され、測定に使った宣言と一致し、占有形状として干渉検査の全対に加わった（規格品は生成しない。占有形状は頭部円柱＋軸部円柱の簡略形状）", fastener_measured, fastener_declared);
-    let mut std_reason = "規格値そのもの（出典の寸法表との一致、ねじ山・強度・締付トルク・座金やナットの有無）は検証していない。占有形状は宣言値どおりの簡略形状で、実物の規格寸法を保証しない";
+    add_jcheck(&mut checks, "fastener_refs", "pass", "stage5c", "締結部品の規格・呼び・出典・占有形状が宣言され、測定に使った宣言と一致し、占有形状として干渉検査の全対に加わった（規格品は生成しない。ボルトは頭部と軸部の円柱、ナット・ワッシャーは中空円筒）", fastener_measured, fastener_declared);
+  }
+  if fasteners.len() > 0 {
+    let mut std_reason = "規格値そのもの（出典の寸法表との一致、ねじ山・強度・締付トルク）は検証していない。占有形状は宣言値どおりの簡略形状で、実物の規格寸法を保証しない";
     if fastener_source_missing {
       std_reason = "出典なしと宣言された規格値を含む。規格値の正しさは未検証で、占有形状は宣言値どおりの簡略形状である（出典を捏造していない）";
     }
+    std_reason = cat(std_reason.clone(), "。ねじ山・座面の詳細、締結部品のPMI・参照と配置のSTEP往復は未検証");
     let std_measured = b_null(&mut b);
     let std_declared = copy_node(&mut b, &sn, field_idx(&sn, sroot, "fasteners"));
     add_jcheck(&mut checks, "fastener_standard_values", "unverified", "optional", std_reason, std_measured, std_declared);

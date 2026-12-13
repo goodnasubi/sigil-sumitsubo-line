@@ -592,7 +592,7 @@ part mounting_bracket {
   判定器は宣言と占有形状の測定値を `fastener_refs` で照合します。
   規格値そのもの（ISO 4762 M4x20 の寸法が正しいか）は検証せず、
   `fastener_standard_values` を毎回「未検証」（optional）で表示します。
-  出典が無い場合は出典なしと明示します。ねじ山・座面・ナット・ワッシャーは未対応です。
+  出典が無い場合は出典なしと明示します。ナット・ワッシャーは段6dを参照してください。
 
 ## 段6b 締結部品の隙間（ADR 0007）
 
@@ -639,3 +639,28 @@ fastener_gap は unverified（optional）です。未指定の穴、全長の貫
   アセンブリ内部品と締結部品のPMI、注記自由文、図形PMIの往復は未検証です。
   書き出しと読み戻しは同じOCCTを使い、他の読み手での解釈は未検証です。
   これらの限界は任意の未検証チェックで示します。
+
+## 段6d ナットとワッシャー
+
+`fasteners[]` は段6aと同じく、一意な `instance`、規格名 `standard`、呼び
+`designation`、出典 `source`（いずれも空でない文字列）、`occupied` と
+`placement` が必須です。出典が無ければ「出典なし」と明記します。
+次は試験用の占有形状で、寸法は規格値ではありません。
+
+```json
+{"kind":"washer","outer_diameter_mm":12,"inner_diameter_mm":4.5,"thickness_mm":1}
+```
+
+`nut` も同じ3寸法が必須です。単位は mm、すべて正の数値で外径は内径を超えること。
+文字列・真偽値、未知のキーや種別、他種別の寸法の混在（例としてナットへの
+`shank_length_mm`）は不合格です。種別は `bolt`、`nut`、`washer` に限ります。
+局所原点は中空円筒の底面中心、穴は z 軸に沿う貫通穴、上面は z = `thickness_mm`。
+通常の `placement` で回転後に平行移動し、段5cの全対測定に含めます。
+接触は `contact_allowed` の明示対だけ許し、交差は許しません。`fastener_gap` の
+対象は引き続きボルト軸のみです。
+
+`occupied:<instance>:<寸法名>` は配置前の円筒面から測った外径・内径と外形箱の厚さを
+各宣言値と照合します（絶対差 0.000001 mm 以下）。測定時の指定も照合し、
+欠落・不一致なら `fastener_refs` も不合格です。規格値は `fastener_standard_values`
+で毎回未検証（optional）と表示します。締結部品は生成せず、六角面・ねじ山・座面詳細、
+PMI、参照・配置のSTEP往復は未検証です。
