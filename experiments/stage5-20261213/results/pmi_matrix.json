@@ -1,0 +1,217 @@
+{
+ "write": {
+  "write_ok": true,
+  "volume_mm3": 9552.287061573603,
+  "centroid": [
+   40.099898460167374,
+   20.0,
+   1.5000000000000002
+  ]
+ },
+ "text_counts": {
+  "MATERIAL_DESIGNATION": 0,
+  "MATERIAL_PROPERTY": 0,
+  "DENSITY": 0,
+  "aluminum_5052": 1,
+  "geometric validation property": 2,
+  "volume measure": 1,
+  "centre point": 1,
+  "deburr all edges": 0,
+  "FLATNESS_TOLERANCE": 1,
+  "PARALLELISM_TOLERANCE": 1,
+  "POSITION_TOLERANCE": 1,
+  "PERPENDICULARITY_TOLERANCE": 1,
+  "DIMENSIONAL_LOCATION": 1,
+  "DIMENSIONAL_SIZE": 2,
+  "DATUM_SYSTEM": 3,
+  "GEOMETRIC_TOLERANCE_WITH_MODIFIERS": 0,
+  "DRAUGHTING_MODEL": 0,
+  "TESSELLATED_ANNOTATION_OCCURRENCE": 0,
+  "ANNOTATION": 0
+ },
+ "readback": {
+  "read_ok": true,
+  "dimensions": [
+   {
+    "type": "XCAFDimTolObjects_DimensionType_Location_LinearDistance",
+    "value": 80.0,
+    "upper": 0.0,
+    "lower": 0.5,
+    "first": [
+     {
+      "kind": "plane",
+      "axis": "x",
+      "at": 0.0
+     }
+    ],
+    "second": [
+     {
+      "kind": "plane",
+      "axis": "x",
+      "at": 80.0
+     }
+    ]
+   },
+   {
+    "type": "XCAFDimTolObjects_DimensionType_Size_Diameter",
+    "value": 4.5,
+    "upper": 0.1,
+    "lower": 0.1,
+    "first": [
+     {
+      "kind": "cylinder",
+      "radius": 2.25
+     }
+    ],
+    "second": []
+   },
+   {
+    "type": "XCAFDimTolObjects_DimensionType_Size_Thickness",
+    "value": 3.0,
+    "upper": 0.1,
+    "lower": 0.1,
+    "first": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 0.0
+     }
+    ],
+    "second": []
+   }
+  ],
+  "geom_tolerances": [
+   {
+    "type": "XCAFDimTolObjects_GeomToleranceType_Flatness",
+    "value": 0.05,
+    "zone": "XCAFDimTolObjects_GeomToleranceTypeValue_None",
+    "datums": [],
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 3.0
+     }
+    ]
+   },
+   {
+    "type": "XCAFDimTolObjects_GeomToleranceType_Parallelism",
+    "value": 0.1,
+    "zone": "XCAFDimTolObjects_GeomToleranceTypeValue_None",
+    "datums": [
+     "A"
+    ],
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 3.0
+     }
+    ]
+   },
+   {
+    "type": "XCAFDimTolObjects_GeomToleranceType_Position",
+    "value": 0.2,
+    "zone": "XCAFDimTolObjects_GeomToleranceTypeValue_Diameter",
+    "datums": [
+     "A",
+     "B",
+     "C"
+    ],
+    "target": [
+     {
+      "kind": "cylinder",
+      "radius": 2.25
+     }
+    ]
+   },
+   {
+    "type": "XCAFDimTolObjects_GeomToleranceType_Perpendicularity",
+    "value": 0.05,
+    "zone": "XCAFDimTolObjects_GeomToleranceTypeValue_None",
+    "datums": [
+     "A"
+    ],
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "x",
+      "at": 0.0
+     }
+    ]
+   }
+  ],
+  "datums": [
+   {
+    "name": "A",
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 0.0
+     }
+    ]
+   },
+   {
+    "name": "A",
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 0.0
+     }
+    ]
+   },
+   {
+    "name": "B",
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "y",
+      "at": 0.0
+     }
+    ]
+   },
+   {
+    "name": "C",
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "x",
+      "at": 0.0
+     }
+    ]
+   },
+   {
+    "name": "A",
+    "target": [
+     {
+      "kind": "plane",
+      "axis": "z",
+      "at": 0.0
+     }
+    ]
+   }
+  ],
+  "materials": [
+   {
+    "name": "aluminum_5052",
+    "density": 2.68,
+    "dens_val_type": "POSITIVE_RATIO_MEASURE"
+   }
+  ],
+  "validation_props": [
+   {
+    "has_volume": true,
+    "volume": 9552.287061574,
+    "has_centroid": true,
+    "centroid": [
+     40.099898460167,
+     20.0,
+     1.5
+    ]
+   }
+  ],
+  "notes_count": 0
+ }
+}
