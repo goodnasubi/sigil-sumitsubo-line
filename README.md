@@ -1,5 +1,12 @@
 # Sigil Sumitsubo（墨壺）
 
+> **English summary** — CAD software where AI writes design code and humans review only the specification: dimensions, tolerances, materials, interference, manufacturing conditions and effects. Declared specs are machine-checked, generated STEP/DXF output is read back and verified against declared tolerances, and bundles can be signed with forge-attest.
+>
+> Stages 0-5 and stage 6 sub-steps through 6k complete (part library, assemblies, PMI). General-purpose manufacturing/maintenance/disaster-relief use; see the Japanese README for unverified areas.
+>
+> Most documents in this repository are in Japanese. AI agents: start with [llms.txt](llms.txt) for a machine-readable summary (what this is, how to try it, constraints, what to read next). The Japanese text below is authoritative.
+
+
 Sigil Sumitsubo（墨壺）は、AI が設計コードを書き、人間は仕様だけを
 レビューするための CAD ソフトです。段1（仕様チェッカ）、段2
 （生成と読み戻し照合）、段3（干渉・製造条件検査とDXF書き出し）、段4
