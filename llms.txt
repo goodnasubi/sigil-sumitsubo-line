@@ -4,25 +4,37 @@
 
 This repository is part of the Sigil family. Sigil is a programming language designed for AI to write and maintain code while humans review only the specification; see https://github.com/goodnasubi/sigil and its llms.txt (https://github.com/goodnasubi/sigil/blob/main/llms.txt). Most documents here are in Japanese; this file is an English, machine-readable entrance. When this file and the Japanese documents disagree, the Japanese documents on the `main` branch are authoritative.
 
+## How to read this repository
+
+Do not read everything. Read only the sections relevant to your task:
+
+- README.md — short entrance: what this is, current status, safety constraints, usage essentials, how to run tests.
+- docs/README.md — index of all documents, with reading guidance per kind of task.
+- docs/overview.md — core idea, architecture (plan B), stage table, place in the Sigil family, scope and effect declarations. Read when you need the rationale or boundaries.
+- docs/status.md — implemented scope per stage and what is not yet possible / unverified. Read the relevant stage only.
+- docs/usage.md — full commands: setup, generation and read-back verification, provenance signing, per-stage tests, output JSON. Read only the commands you need.
+- docs/spec-schema.md — specification schema details. Read only the section for the feature you are touching.
+- docs/decisions/ — ADRs 0001-0007. Read only the ADR for the area you are changing.
+- docs/backend-measurement.md, docs/stage5-research.md — measurement and research notes; read only if relevant.
+- docs/defect-discovery.md — how to review for defects in this repository.
+- examples/ — example specifications; open only the example for the part type you need.
+
 ## Status and constraints
 
-Stages 0-5 and stage 6 sub-steps through 6k complete (part library, assemblies, PMI). General-purpose manufacturing/maintenance/disaster-relief use; see the Japanese README for unverified areas.
+Stages 0-5 and stage 6 sub-steps through 6k complete (part library, assemblies, PMI). General-purpose manufacturing/maintenance/disaster-relief use; specific weapon design is out of scope. Effects are declared structurally: no network by default, writes only to the declared folder, and direct sending to manufacturing machines requires a human approval boundary (specs declaring network or machine sending do not proceed to generation yet). Undeclared or unverified items are reported as unverified, never as passed. See docs/status.md for unverified areas.
 
 ## Try it
 
 ```bash
 git clone https://github.com/goodnasubi/sigil-sumitsubo-line
 cd sigil-sumitsubo-line
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-backend.txt
+python3 sumitsubo.py examples/mounting_bracket.json --python .venv/bin/python
 ```
 
-Build, test and usage commands are documented in the Japanese README of this repository; follow them exactly rather than guessing. Components written in Sigil need the Sigil toolchain from https://github.com/goodnasubi/sigil (build from source with Cargo).
-
-## Read next
-
-- README.md (Japanese)
-- examples/
-- docs/
+Build, test and usage commands are documented in docs/usage.md of this repository; follow them exactly rather than guessing. Components written in Sigil need the Sigil toolchain from https://github.com/goodnasubi/sigil (build from source with Cargo).
 
 ## 日本語の要約
 
-このリポジトリの文書は主に日本語です。詳細は README.md（日本語）を参照してください。このファイルは、AIエージェントと海外の開発者向けの英語の入口です。食い違いがある場合は日本語文書が正です。
+このリポジトリの文書は主に日本語です。入口は README.md、文書全体の案内は docs/README.md です。全文ではなく、関係する節だけ読んでください。このファイルは、AIエージェントと海外の開発者向けの英語の入口です。食い違いがある場合は日本語文書が正です。
